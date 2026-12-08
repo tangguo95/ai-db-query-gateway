@@ -112,6 +112,21 @@ public class KubernetesService {
         var version = mapper.readTree(runner.run(config, List.of("get", "--raw", "/version")));
         if (!version.has("major") || !version.has("minor")) throw bad("目标未返回有效 Kubernetes 版本信息");
     }
+
+    public ClusterView testAndEnable(String id) {
+        return runLocked(id, () -> {
+            ClusterView cluster = get(id);
+            var detail = Map.<String, Object>of("clusterId", id, "name", cluster.name());
+            event("KUBERNETES_RETEST_REQUESTED", "REQUESTED", detail);
+            // 测试已保存的连接，成功后只更新启用状态和更新时间。
+            checkConnection(config(id));
+            jdbc.update("UPDATE kubernetes_config SET enabled=1, updated_at=? WHERE id=?",
+                    Instant.now().toString(), id);
+            event("KUBERNETES_RETESTED", "SUCCESS", detail);
+            return get(id);
+        });
+    }
+
     public ClusterView save(String id, SaveRequest request) {
         String key = id == null ? UUID.randomUUID().toString() : id;
         return runLocked(key, () -> {

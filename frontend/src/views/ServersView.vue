@@ -3,9 +3,13 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage } from '../api/client'
 import type { ServerSummary, ServerConnection, ServerResult, SshEndpoint } from '../api/types'
+import BatchConnectionToolbar from '../components/BatchConnectionToolbar.vue'
 import LoadState from '../components/LoadState.vue'
+import { useBatchConnectionTest } from '../composables/useBatchConnectionTest'
 
 const servers = ref<ServerSummary[]>([])
+const { selectedIds, allSelected, results: batchResults, running: batchTesting, pendingId,
+  summary: batchSummary, toggle, toggleAll, run: runBatch } = useBatchConnectionTest(servers)
 const loading = ref(true)
 const error = ref('')
 const editingId = ref<string | null>(null)
@@ -110,7 +114,8 @@ async function save() {
   if (!connectionVerified.value) { ElMessage.warning('请先测试连接，通过后才能保存'); return }
   saving.value = true
   try {
-    await api.saveServer(editingId.value, configurationPayload())
+    const updated = await api.saveServer(editingId.value, configurationPayload())
+    batchResults.delete(updated.id)
     editorOpen.value = false
     clearSecrets()
     ElMessage.success('连接校验通过，配置已保存并启用，默认查询模式')
@@ -156,12 +161,26 @@ async function remove(server: ServerSummary) {
   finally { workingId.value = '' }
 }
 
+async function testConnection(server: ServerSummary) {
+  const updated = await api.testServer(server.id)
+  return {
+    passed: updated.enabled,
+    message: updated.lastTestMessage ?? (updated.enabled ? '连接通过，已启用' : '连接未通过')
+  }
+}
+
+async function testSelected() {
+  if (loading.value || workingId.value || executing.value) return
+  await runBatch(testConnection, load)
+}
+
 async function test(server: ServerSummary) {
   workingId.value = server.id
+  batchResults.delete(server.id)
   try {
-    const updated = await api.testServer(server.id)
-    if (updated.enabled) ElMessage.success(updated.lastTestMessage ?? '连接成功')
-    else ElMessage.warning(updated.lastTestMessage ?? '连接未通过')
+    const checked = await testConnection(server)
+    if (checked.passed) ElMessage.success(checked.message)
+    else ElMessage.warning(checked.message)
   } catch (cause) { ElMessage.error(errorMessage(cause)) }
   finally { workingId.value = ''; await load() }
 }
@@ -221,27 +240,39 @@ onMounted(load)
     <section class="panel server-panel">
       <header class="panel-header">
         <div><p class="panel-title">服务器连接</p><span class="panel-code">默认查询模式 · 每台独立授权</span></div>
-        <el-button text @click="load">刷新</el-button>
+        <el-button text :disabled="batchTesting" @click="load">刷新</el-button>
       </header>
-      <LoadState :loading="loading" :error="error" :empty="!servers.length" empty-title="还没有服务器" empty-description="添加直连或单级跳板机 SSH 连接，测试后在访问令牌中授权。" @retry="load">
+      <LoadState :loading="loading" :error="error" :empty="!servers.length" empty-title="还没有服务器" empty-text="添加直连或单级跳板机 SSH 连接，测试后在访问令牌中授权。" @retry="load">
+        <BatchConnectionToolbar :count="selectedIds.size" :all-selected="allSelected" :running="batchTesting"
+          :summary="batchSummary" :disabled="Boolean(workingId) || executing" @toggle-all="toggleAll" @test="testSelected" />
         <div class="server-list">
           <article v-for="server in servers" :key="server.id" class="server-row">
-            <div class="server-info">
-              <h2>{{ server.name }} <el-tag :type="server.enabled ? 'success' : 'info'" size="small">{{ server.enabled ? '已启用' : '未启用' }}</el-tag></h2>
-              <code>{{ server.id }}</code>
-              <p v-if="server.lastTestMessage" class="connection-message">{{ server.lastTestMessage }}</p>
-              <p v-if="server.notes" class="server-notes">{{ server.notes }}</p>
+            <div class="server-target">
+              <input type="checkbox" :checked="selectedIds.has(server.id)" :disabled="batchTesting"
+                :aria-label="`选择服务器 ${server.name}`" @change="toggle(server.id, $event)" />
+              <div class="server-info">
+                <h2>{{ server.name }} <el-tag :type="server.enabled ? 'success' : 'info'" size="small">{{ server.enabled ? '已启用' : '未启用' }}</el-tag></h2>
+                <code>{{ server.id }}</code>
+                <p v-if="pendingId === server.id" class="connection-message">正在测试连接…</p>
+                <p v-else-if="batchResults.has(server.id)" class="connection-message">
+                  <span :class="batchResults.get(server.id)?.passed ? 'text-green' : 'text-red'">
+                    {{ batchResults.get(server.id)?.passed ? '' : '测试失败 · ' }}{{ batchResults.get(server.id)?.message }}
+                  </span>
+                </p>
+                <p v-else-if="server.lastTestMessage" class="connection-message">{{ server.lastTestMessage }}</p>
+                <p v-if="server.notes" class="server-notes">{{ server.notes }}</p>
+              </div>
             </div>
             <div class="access-control">
               <span>{{ server.fullAccess ? '完整权限' : '查询模式' }}</span>
-              <el-switch :model-value="server.fullAccess" :disabled="workingId === server.id" :aria-label="`${server.name}完整权限`" @change="toggleAccess(server)" />
+              <el-switch :model-value="server.fullAccess" :disabled="batchTesting || workingId === server.id" :aria-label="`${server.name}完整权限`" @change="toggleAccess(server)" />
             </div>
             <div class="server-actions">
-              <el-button :disabled="workingId === server.id" @click="editNotes(server)">使用笔记</el-button>
-              <el-button :disabled="workingId === server.id" @click="edit(server)">配置</el-button>
-              <el-button :loading="workingId === server.id" @click="test(server)">测试并启用</el-button>
-              <el-button v-if="server.enabled" :disabled="workingId === server.id" @click="disable(server)">停用</el-button>
-              <el-button type="danger" plain :disabled="workingId === server.id" @click="remove(server)">删除</el-button>
+              <el-button :disabled="batchTesting || workingId === server.id" @click="editNotes(server)">使用笔记</el-button>
+              <el-button :disabled="batchTesting || workingId === server.id" @click="edit(server)">配置</el-button>
+              <el-button :loading="workingId === server.id" :disabled="batchTesting" @click="test(server)">测试并启用</el-button>
+              <el-button v-if="server.enabled" :disabled="batchTesting || workingId === server.id" @click="disable(server)">停用</el-button>
+              <el-button type="danger" plain :disabled="batchTesting || workingId === server.id" @click="remove(server)">删除</el-button>
             </div>
           </article>
         </div>
@@ -261,7 +292,7 @@ onMounted(load)
         <div class="command-footer">
           <span>{{ selected?.fullAccess ? '完整权限：允许任意命令' : '查询模式：允许常见查询命令及管道' }}</span>
           <label>等待上限 <el-input-number v-model="execution.timeoutSeconds" :min="1" :max="30" size="small" :disabled="executing" /> 秒</label>
-          <el-button type="primary" :loading="executing" @click="execute">执行命令</el-button>
+          <el-button type="primary" :loading="executing" :disabled="batchTesting" @click="execute">执行命令</el-button>
         </div>
         <p class="mode-help">查询模式支持 ls、cat、head、tail、grep、df、du、free、ps、ss、journalctl 等查询命令及有限参数；不支持脚本、sudo、重定向、通配展开或复合语句。每次执行为独立会话。</p>
         <el-alert v-if="executionError" :title="executionError" type="error" :closable="false" show-icon />
@@ -324,6 +355,7 @@ onMounted(load)
 .server-panel { margin-bottom: 24px; }
 .server-row { display: flex; align-items: center; gap: 24px; padding: 22px; border-bottom: 1px solid var(--line); }
 .server-row:last-child { border-bottom: 0; }
+.server-target { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
 .server-info { flex: 1; min-width: 0; }
 .server-info h2 { display: flex; align-items: center; gap: 12px; font-size: 16px; margin: 0 0 8px; }
 .server-info code { color: var(--text-dim); font-size: 11px; }
@@ -345,6 +377,6 @@ pre { background: var(--bg-deep); padding: 16px; border-radius: 6px; white-space
 .endpoint-form { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 12px; }
 .endpoint-form h3 { font-size: 14px; margin-bottom: 16px; }
 .endpoint-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
-@media (max-width: 1000px) { .server-row { flex-wrap: wrap; } .server-info { flex-basis: 100%; } }
+@media (max-width: 1000px) { .server-row { flex-wrap: wrap; } .server-target { flex-basis: 100%; } }
 @media (max-width: 640px) { .command-fields, .endpoint-grid { grid-template-columns: 1fr; } }
 </style>

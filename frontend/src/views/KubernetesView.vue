@@ -3,11 +3,15 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage } from '../api/client'
 import type { KubernetesCluster, KubernetesResult, KubernetesSave } from '../api/types'
+import BatchConnectionToolbar from '../components/BatchConnectionToolbar.vue'
 import LoadState from '../components/LoadState.vue'
+import { useBatchConnectionTest } from '../composables/useBatchConnectionTest'
 
 const loading = ref(true)
 const error = ref('')
 const clusters = ref<KubernetesCluster[]>([])
+const { selectedIds, allSelected, results: batchResults, running: batchTesting, pendingId,
+  summary: batchSummary, toggle, toggleAll, run: runBatch } = useBatchConnectionTest(clusters)
 const resources = ref<string[]>([])
 const editorOpen = ref(false)
 const editing = ref<KubernetesCluster | null>(null)
@@ -30,6 +34,13 @@ async function load() {
   try { [clusters.value, resources.value] = await Promise.all([api.kubernetesClusters(), api.kubernetesResourceTypes()]) }
   catch (cause) { error.value = errorMessage(cause) }
   finally { loading.value = false }
+}
+async function testSelected() {
+  if (loading.value || querying.value) return
+  await runBatch(async (cluster) => {
+    await api.testAndEnableKubernetes(cluster.id)
+    return { passed: true, message: '连接通过，已启用' }
+  }, load)
 }
 function edit(cluster?: KubernetesCluster) {
   editing.value = cluster ?? null
@@ -66,7 +77,11 @@ async function save() {
     } catch { return }
   }
   busy.value = true
-  try { await api.saveKubernetes(editing.value?.id ?? null, payload()); editorOpen.value = false; form.kubeconfig = ''; await load(); ElMessage.success('集群配置已保存，请在访问令牌中授权') }
+  try {
+    const updated = await api.saveKubernetes(editing.value?.id ?? null, payload())
+    batchResults.delete(updated.id)
+    editorOpen.value = false; form.kubeconfig = ''; await load(); ElMessage.success('集群配置已保存，请在访问令牌中授权')
+  }
   catch (cause) { verified.value = false; connectionMessage.value = errorMessage(cause) }
   finally { busy.value = false }
 }
@@ -105,18 +120,32 @@ onMounted(load)
       <el-button type="primary" @click="edit()">新增集群</el-button>
     </header>
     <section class="panel cluster-panel">
-      <header class="panel-header"><div><p class="panel-title">集群连接</p><span class="panel-code">凭据本机保存 · 无写操作工具</span></div><el-button text @click="load">刷新</el-button></header>
-      <LoadState :loading="loading" :error="error" :empty="!clusters.length" empty-title="还没有集群连接" empty-description="导入 kubeconfig 并设置查询范围，测试通过后保存。" @retry="load">
+      <header class="panel-header"><div><p class="panel-title">集群连接</p><span class="panel-code">凭据本机保存 · 无写操作工具</span></div><el-button text :disabled="batchTesting" @click="load">刷新</el-button></header>
+      <LoadState :loading="loading" :error="error" :empty="!clusters.length" empty-title="还没有集群连接" empty-text="导入 kubeconfig 并设置查询范围，测试通过后保存。" @retry="load">
+        <BatchConnectionToolbar :count="selectedIds.size" :all-selected="allSelected" :running="batchTesting"
+          :summary="batchSummary" :disabled="querying" @toggle-all="toggleAll" @test="testSelected" />
         <article v-for="cluster in clusters" :key="cluster.id" class="cluster-row">
-          <div><h2>{{ cluster.name }} <el-tag size="small" :type="cluster.enabled ? 'success' : 'info'">{{ cluster.enabled ? '已启用' : '未启用' }}</el-tag></h2>
-            <p>命名空间：{{ cluster.namespaces.join('、') }} · 容器内查询{{ cluster.allowContainerQuery ? '已开启' : '未开启' }}</p></div>
-          <div><el-button @click="edit(cluster)">配置</el-button><el-button type="danger" plain @click="remove(cluster)">删除</el-button></div>
+          <div class="cluster-info">
+            <input type="checkbox" :checked="selectedIds.has(cluster.id)" :disabled="batchTesting"
+              :aria-label="`选择集群 ${cluster.name}`" @change="toggle(cluster.id, $event)" />
+            <div class="cluster-details">
+              <h2>{{ cluster.name }} <el-tag size="small" :type="cluster.enabled ? 'success' : 'info'">{{ cluster.enabled ? '已启用' : '未启用' }}</el-tag></h2>
+              <p>命名空间：{{ cluster.namespaces.join('、') }} · 容器内查询{{ cluster.allowContainerQuery ? '已开启' : '未开启' }}</p>
+              <p v-if="pendingId === cluster.id">正在测试连接…</p>
+              <p v-else-if="batchResults.has(cluster.id)">
+                <span :class="batchResults.get(cluster.id)?.passed ? 'text-green' : 'text-red'">
+                  {{ batchResults.get(cluster.id)?.passed ? '' : '测试失败 · ' }}{{ batchResults.get(cluster.id)?.message }}
+                </span>
+              </p>
+            </div>
+          </div>
+          <div><el-button :disabled="batchTesting" @click="edit(cluster)">配置</el-button><el-button type="danger" plain :disabled="batchTesting" @click="remove(cluster)">删除</el-button></div>
         </article>
       </LoadState>
     </section>
     <section class="panel">
       <header class="panel-header"><div><p class="panel-title">查询验证</p><span class="panel-code">显式查询 · 不轮询、不跟随日志、不自动重试</span></div></header>
-      <el-form class="query-form" label-position="top" :disabled="querying">
+      <el-form class="query-form" label-position="top" :disabled="querying || batchTesting">
         <div class="query-grid">
           <el-form-item label="集群"><el-select v-model="query.clusterId" placeholder="选择集群"><el-option v-for="cluster in clusters.filter(c => c.enabled)" :key="cluster.id" :label="cluster.name" :value="cluster.id" /></el-select></el-form-item>
           <el-form-item label="查询内容"><el-select v-model="action"><el-option label="资源 YAML" value="resources" /><el-option label="Pod 标准输出日志" value="logs" /><el-option label="容器内受限查询" value="container" :disabled="!selected?.allowContainerQuery" /></el-select></el-form-item>
@@ -168,6 +197,8 @@ onMounted(load)
 <style scoped>
 .cluster-panel { margin-bottom: 24px; }
 .cluster-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px; border-bottom: 1px solid var(--line); }
+.cluster-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.cluster-details { min-width: 0; overflow-wrap: anywhere; }
 .cluster-row h2 { font-size: 16px; margin: 0 0 10px; }
 .cluster-row p, .mode-help, .result-body p { font-size: 12px; color: var(--text-dim); line-height: 1.8; }
 .query-form, .result-body { padding: 20px; }

@@ -302,6 +302,7 @@ export const api = {
   kubernetesClusters: () => request<KubernetesCluster[]>('/api/kubernetes'),
   kubernetesResourceTypes: () => request<string[]>('/api/kubernetes/resource-types'),
   testKubernetes: (id: string | null, body: KubernetesSave) => request<void>(id ? `/api/kubernetes/${encodeURIComponent(id)}/test` : '/api/kubernetes/test', { method: 'POST', body: JSON.stringify(body) }),
+  testAndEnableKubernetes: (id: string) => request<KubernetesCluster>(`/api/kubernetes/${encodeURIComponent(id)}/test-and-enable`, { method: 'POST' }),
   saveKubernetes: (id: string | null, body: KubernetesSave) => request<KubernetesCluster>(id ? `/api/kubernetes/${encodeURIComponent(id)}` : '/api/kubernetes', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body) }),
   deleteKubernetes: (id: string) => request<void>(`/api/kubernetes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   queryKubernetes: (action: 'resources' | 'logs' | 'container', body: Record<string, unknown>) => request<KubernetesResult>(`/api/kubernetes/${action}`, { method: 'POST', body: JSON.stringify(body) }),

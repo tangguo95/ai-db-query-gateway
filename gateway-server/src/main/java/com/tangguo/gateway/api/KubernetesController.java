@@ -28,6 +28,7 @@ public class KubernetesController {
     @GetMapping("/api/kubernetes/resource-types") public List<String> types() { return service.resources(); }
     @PostMapping("/api/kubernetes/test") public void test(@Valid @RequestBody SaveRequest request) { service.test(null, request); }
     @PostMapping("/api/kubernetes/{id}/test") public void test(@PathVariable String id, @Valid @RequestBody SaveRequest request) { service.test(id, request); }
+    @PostMapping("/api/kubernetes/{id}/test-and-enable") public ClusterView testAndEnable(@PathVariable String id) { return service.testAndEnable(id); }
     @PostMapping("/api/kubernetes") public ClusterView create(@Valid @RequestBody SaveRequest request) { return service.save(null, request); }
     @PutMapping("/api/kubernetes/{id}") public ClusterView update(@PathVariable String id, @Valid @RequestBody SaveRequest request) { return service.save(id, request); }
     @DeleteMapping("/api/kubernetes/{id}") public void delete(@PathVariable String id) { service.delete(id); }
