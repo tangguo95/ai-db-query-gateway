@@ -8,6 +8,8 @@ app_bundle="${output_dir}/AI DB Query Gateway.app"
 contents_dir="${app_bundle}/Contents"
 icon_source="${script_dir}/resources/AppIcon.png"
 iconset_dir="${output_dir}/AppIcon.iconset"
+# 固定部署版本，避免 Swift 默认目标随构建环境变化。
+minimum_macos_version="11.0"
 
 if [ "$(uname -s)" != "Darwin" ]; then
     echo "菜单栏管理工具仅支持 macOS。" >&2
@@ -38,6 +40,7 @@ sips -z 1024 1024 "${icon_source}" --out "${iconset_dir}/icon_512x512@2x.png" >/
 /usr/bin/iconutil --convert icns "${iconset_dir}" --output "${contents_dir}/Resources/AppIcon.icns"
 
 xcrun swiftc \
+    -target "$(uname -m)-apple-macosx${minimum_macos_version}" \
     -O \
     -parse-as-library \
     -framework AppKit \
@@ -59,6 +62,7 @@ chmod 755 "${contents_dir}/MacOS/gateway-menubar"
 /usr/bin/plutil -insert CFBundleShortVersionString -string "0.1.0" "${contents_dir}/Info.plist"
 /usr/bin/plutil -insert CFBundleVersion -string "1" "${contents_dir}/Info.plist"
 /usr/bin/plutil -insert GatewayProjectDirectory -string "${project_dir}" "${contents_dir}/Info.plist"
+/usr/bin/plutil -insert LSMinimumSystemVersion -string "${minimum_macos_version}" "${contents_dir}/Info.plist"
 /usr/bin/plutil -insert LSUIElement -bool true "${contents_dir}/Info.plist"
 /usr/bin/plutil -insert NSHighResolutionCapable -bool true "${contents_dir}/Info.plist"
 
