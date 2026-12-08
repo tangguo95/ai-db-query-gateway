@@ -14,6 +14,8 @@ import com.tangguo.gateway.server.ServerDtos.ExecuteResult;
 import com.tangguo.gateway.server.ServerDtos.SaveRequest;
 import com.tangguo.gateway.server.ServerDtos.NotesRequest;
 import com.tangguo.gateway.server.ServerDtos.ServerView;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -45,14 +47,46 @@ public class ServerService {
     }
 
     public List<ServerView> list() {
-        return jdbc.query("SELECT * FROM server_config ORDER BY name", (rs, n) -> new ServerView(
-                rs.getString("id"), rs.getString("name"), rs.getBoolean("enabled"), rs.getBoolean("full_access"),
-                rs.getString("last_test_message"), rs.getString("updated_at"), rs.getString("notes")));
+        return jdbc.query("SELECT * FROM server_config ORDER BY name", this::serverView);
     }
 
     public ServerView get(String id) {
-        return list().stream().filter(s -> s.id().equals(id)).findFirst()
+        return jdbc.query("SELECT * FROM server_config WHERE id=?", this::serverView, id).stream().findFirst()
                 .orElseThrow(() -> new GatewayException(HttpStatus.NOT_FOUND, "SERVER_NOT_FOUND", "服务器不存在"));
+    }
+
+    private ServerView serverView(ResultSet row, int rowNumber) throws SQLException {
+        return new ServerView(row.getString("id"), row.getString("name"), row.getBoolean("enabled"),
+                row.getBoolean("full_access"), row.getString("last_test_message"), row.getString("updated_at"),
+                row.getString("notes"));
+    }
+
+    public record BackupConfiguration(String id, String name, boolean enabled, boolean fullAccess,
+                                      String notes, Connection connection) {}
+
+    public BackupConfiguration backupConfiguration(String id) {
+        lock(id);
+        try {
+            ServerView server = get(id);
+            return new BackupConfiguration(id, server.name(), server.enabled(), server.fullAccess(),
+                    server.notes(), connection(id));
+        } finally {
+            busy.remove(id);
+        }
+    }
+
+    public void restoreConfiguration(BackupConfiguration backup) {
+        String id = backup.id();
+        lock(id);
+        try {
+            if (list().stream().anyMatch(server -> server.id().equals(id) || server.name().equals(backup.name()))) {
+                throw new GatewayException(HttpStatus.CONFLICT, "SERVER_ALREADY_EXISTS", "服务器已存在");
+            }
+            Connection restored = resolveConnection(null, new SaveRequest(backup.name(), backup.connection()));
+            insertConfiguration(id, backup.name(), restored, false, backup.fullAccess(), backup.notes(), "待连接复检");
+        } finally {
+            busy.remove(id);
+        }
     }
 
     public Connection configuration(String id) {
@@ -77,15 +111,7 @@ public class ServerService {
             verifyConnection(updated);
             String reference = "gateway.server." + id;
             if (creating) {
-                secrets.put(reference, mapper.writeValueAsString(updated));
-                try {
-                    jdbc.update("INSERT INTO server_config(id,name,secret_ref,enabled,last_test_message,updated_at) VALUES(?,?,?,1,?,?)",
-                            id, request.name(), reference, "SSH 连接及命令通道验证通过", Instant.now().toString());
-                } catch (RuntimeException exception) {
-                    // 元数据未创建成功时，不遗留本次新建的认证材料。
-                    secrets.delete(reference);
-                    throw exception;
-                }
+                insertConfiguration(id, request.name(), updated, true, false, "", "SSH 连接及命令通道验证通过");
             } else {
                 jdbc.update("UPDATE server_config SET name=?, enabled=0, full_access=0, last_test_message=NULL, updated_at=? WHERE id=?",
                         request.name(), Instant.now().toString(), id);
@@ -96,6 +122,21 @@ public class ServerService {
             event("SERVER_SAVED", "SUCCESS", Map.of("serverId", id, "name", request.name()));
             return get(id);
         } finally { busy.remove(id); }
+    }
+
+    private void insertConfiguration(String id, String name, Connection connection, boolean enabled,
+            boolean fullAccess, String notes, String message) {
+        String reference = "gateway.server." + id;
+        secrets.put(reference, mapper.writeValueAsString(connection));
+        try {
+            jdbc.update("""
+                    INSERT INTO server_config(id,name,secret_ref,enabled,full_access,notes,last_test_message,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    """, id, name, reference, enabled, fullAccess, notes, message, Instant.now().toString());
+        } catch (RuntimeException exception) {
+            secrets.delete(reference);
+            throw exception;
+        }
     }
 
     /** 配置框中的连接测试不保存配置或凭据，也不改变现有服务器的启用状态。 */

@@ -5,6 +5,8 @@ import com.tangguo.gateway.audit.AuditCommand;
 import com.tangguo.gateway.audit.AuditService;
 import com.tangguo.gateway.secret.SecretStore;
 import com.tangguo.gateway.security.ActorContext;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,14 +49,42 @@ public class KubernetesService {
         this.actor=actor; this.configPolicy=configPolicy; this.policy=policy; this.runner=runner;
     }
     public List<ClusterView> list() {
-        return jdbc.query("SELECT * FROM kubernetes_config ORDER BY name", (rs,n) -> new ClusterView(rs.getString("id"), rs.getString("name"),
-                rs.getString("context_name"), mapper.readValue(rs.getString("namespaces"), new TypeReference<List<String>>() {}),
-                rs.getBoolean("allow_container_query"), rs.getBoolean("enabled"), rs.getString("updated_at")));
+        return jdbc.query("SELECT * FROM kubernetes_config ORDER BY name", this::clusterView);
     }
     public List<String> resources() { return policy.resources(); }
     private ClusterView get(String id) {
-        return list().stream().filter(c -> c.id().equals(id)).findFirst()
+        return jdbc.query("SELECT * FROM kubernetes_config WHERE id=?", this::clusterView, id).stream().findFirst()
                 .orElseThrow(() -> new GatewayException(HttpStatus.NOT_FOUND, "KUBERNETES_NOT_FOUND", "集群配置不存在"));
+    }
+
+    private ClusterView clusterView(ResultSet row, int rowNumber) throws SQLException {
+        return new ClusterView(row.getString("id"), row.getString("name"), row.getString("context_name"),
+                mapper.readValue(row.getString("namespaces"), new TypeReference<List<String>>() {}),
+                row.getBoolean("allow_container_query"), row.getBoolean("enabled"), row.getString("updated_at"));
+    }
+
+    public record BackupConfiguration(String id, String name, String context, List<String> namespaces,
+                                      boolean allowContainerQuery, boolean enabled, String kubeconfig) {}
+
+    public BackupConfiguration backupConfiguration(String id) {
+        return runLocked(id, () -> {
+            ClusterView cluster = get(id);
+            return new BackupConfiguration(id, cluster.name(), cluster.context(), cluster.namespaces(),
+                    cluster.allowContainerQuery(), cluster.enabled(), config(id));
+        });
+    }
+
+    public void restoreConfiguration(BackupConfiguration backup) {
+        String id = backup.id();
+        runLocked(id, () -> {
+            if (list().stream().anyMatch(cluster -> cluster.id().equals(id) || cluster.name().equals(backup.name()))) {
+                throw new GatewayException(HttpStatus.CONFLICT, "KUBERNETES_ALREADY_EXISTS", "集群已存在");
+            }
+            var request = new SaveRequest(backup.name(), backup.kubeconfig(), backup.context(), backup.namespaces(),
+                    backup.allowContainerQuery());
+            insertConfiguration(id, request, prepare(null, request), false);
+            return null;
+        });
     }
     private String config(String id) {
         return secrets.get("gateway.kubernetes." + id).orElseThrow(() -> bad("kubeconfig 不可用，请重新上传"));
@@ -90,11 +120,7 @@ public class KubernetesService {
             checkConnection(prepared.json());
             String reference = "gateway.kubernetes." + key;
             if (id == null) {
-                secrets.put(reference, prepared.json());
-                try {
-                    jdbc.update("INSERT INTO kubernetes_config(id,name,secret_ref,context_name,namespaces,allow_container_query,updated_at) VALUES(?,?,?,?,?,?,?)",
-                            key, request.name(), reference, prepared.context(), mapper.writeValueAsString(request.namespaces()), request.allowContainerQuery(), Instant.now().toString());
-                } catch (RuntimeException e) { secrets.delete(reference); throw e; }
+                insertConfiguration(key, request, prepared, true);
             } else {
                 jdbc.update("UPDATE kubernetes_config SET enabled=0 WHERE id=?", key);
                 secrets.put(reference, prepared.json());
@@ -104,6 +130,21 @@ public class KubernetesService {
             event("KUBERNETES_SAVED", "SUCCESS", Map.of("clusterId", key, "name", request.name(), "namespaces", request.namespaces(), "allowContainerQuery", request.allowContainerQuery()));
             return get(key);
         });
+    }
+
+    private void insertConfiguration(String id, SaveRequest request, KubeconfigPolicy.Prepared prepared, boolean enabled) {
+        String reference = "gateway.kubernetes." + id;
+        secrets.put(reference, prepared.json());
+        try {
+            jdbc.update("""
+                    INSERT INTO kubernetes_config(id,name,secret_ref,context_name,namespaces,allow_container_query,enabled,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    """, id, request.name(), reference, prepared.context(), mapper.writeValueAsString(request.namespaces()),
+                    request.allowContainerQuery(), enabled, Instant.now().toString());
+        } catch (RuntimeException exception) {
+            secrets.delete(reference);
+            throw exception;
+        }
     }
     public void delete(String id) {
         runLocked(id, () -> {

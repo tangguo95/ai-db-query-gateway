@@ -6,6 +6,8 @@ import type { AdminProfile } from '../api/types'
 import { useAuthStore } from '../stores/auth'
 import NavIcon from '../components/NavIcon.vue'
 import ThemeSelect from '../components/ThemeSelect.vue'
+import ConfigurationBackupDialog from '../components/ConfigurationBackupDialog.vue'
+import ConfigurationImportDialog from '../components/DataSourceBackupDialog.vue'
 import { ElMessage } from 'element-plus'
 
 const route = useRoute()
@@ -17,6 +19,9 @@ const pendingApprovalCount = ref<number | null>(null)
 const profile = ref<AdminProfile | null>(null)
 const profileLoaded = ref(false)
 const profileOpen = ref(false)
+const configurationBackupOpen = ref(false)
+const configurationImportOpen = ref(false)
+const configurationRevision = ref(0)
 const profileSaving = ref(false)
 const avatarInput = ref<HTMLInputElement | null>(null)
 const profileForm = reactive({ displayName: '', avatarDataUrl: '' })
@@ -70,6 +75,14 @@ const pendingApprovalLabel = computed(() => {
 
 const profileName = computed(() => profile.value?.displayName || auth.username || '本地管理员')
 const profileInitial = computed(() => Array.from(profileName.value.trim())[0] || '管')
+const configurationPage = computed(() => [
+  '/dashboard', '/datasources', '/servers', '/kubernetes', '/tokens', '/security', '/audits'
+].includes(route.path))
+
+function onConfigurationImported() {
+  configurationRevision.value += 1
+  void loadProfile()
+}
 
 async function refreshPendingApprovalCount() {
   if (!auth.authenticated) return
@@ -288,6 +301,10 @@ watch(() => route.path, (path) => {
             <span>条待审批查询</span>
             <small>立即处理 →</small>
           </RouterLink>
+          <div class="configuration-tools">
+            <el-button size="small" @click="configurationImportOpen = true">导入配置</el-button>
+            <el-button size="small" @click="configurationBackupOpen = true">导出配置</el-button>
+          </div>
           <ThemeSelect />
           <div class="telemetry">
             <span class="service-pill"><i class="live-dot" />服务在线</span>
@@ -299,11 +316,15 @@ watch(() => route.path, (path) => {
       <main class="content">
         <RouterView v-slot="{ Component }">
           <Transition name="page" mode="out-in">
-            <component :is="Component" />
+            <component :is="Component" :key="configurationPage ? configurationRevision : undefined" />
           </Transition>
         </RouterView>
       </main>
     </section>
+
+    <ConfigurationBackupDialog v-if="configurationBackupOpen" @close="configurationBackupOpen = false" />
+    <ConfigurationImportDialog v-if="configurationImportOpen" @close="configurationImportOpen = false"
+      @imported="onConfigurationImported" />
 
     <el-dialog
       v-model="profileOpen"
@@ -672,6 +693,9 @@ watch(() => route.path, (path) => {
   gap: 12px;
   margin-left: auto;
 }
+
+.configuration-tools { display: flex; gap: 6px; }
+.configuration-tools .el-button + .el-button { margin-left: 0; }
 
 .approval-alert {
   display: inline-flex;
@@ -1144,25 +1168,39 @@ watch(() => route.path, (path) => {
 }
 
 @media (max-width: 560px) {
+  .topbar {
+    height: auto;
+    min-height: 64px;
+    padding-block: 8px;
+  }
+
   .content {
     padding: 27px 14px 48px;
   }
 
-  .telemetry span:first-child {
+  .telemetry {
     display: none;
   }
 
-  .breadcrumb > span {
+  .breadcrumb > span,
+  .breadcrumb > i {
     display: none;
+  }
+
+  .topbar-tools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
   }
 
   .approval-alert {
+    margin-left: 0;
     padding-right: 8px;
     padding-left: 8px;
   }
 
-  .theme-toggle span {
-    display: none;
+  .topbar-tools :deep(.theme-select) {
+    width: 98px;
   }
 
   .profile-section {
@@ -1181,6 +1219,16 @@ watch(() => route.path, (path) => {
     align-items: flex-start;
     flex-direction: column;
     gap: 12px;
+  }
+}
+
+@media (max-width: 400px) {
+  .breadcrumb {
+    display: none;
+  }
+
+  .approval-alert > span:not(.approval-alert-mark) {
+    display: none;
   }
 }
 

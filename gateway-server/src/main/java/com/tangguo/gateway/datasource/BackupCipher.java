@@ -14,11 +14,13 @@ import javax.crypto.spec.SecretKeySpec;
 /** 可跨设备解密的版本化备份格式；头部也参与认证，文件中不保存口令或明文连接信息。 */
 public final class BackupCipher {
     private static final byte[] MAGIC = "GWAYBK01".getBytes(StandardCharsets.US_ASCII);
-    public static final int MAX_BYTES = 5 * 1024 * 1024;
+    public static final int MAX_BYTES = 12 * 1024 * 1024;
+    public static final int MAX_BASE64_CHARS = ((MAX_BYTES + 2) / 3) * 4;
+    public static final int OVERHEAD_BYTES = 52;
     private BackupCipher() {}
 
     public static byte[] encrypt(byte[] plain, String password) throws GeneralSecurityException {
-        if (plain.length > MAX_BYTES - 52) throw new GeneralSecurityException("backup too large");
+        if (plain.length > MAX_BYTES - OVERHEAD_BYTES) throw new GeneralSecurityException("backup too large");
         byte[] salt = new byte[16], iv = new byte[12];
         var random = new SecureRandom();
         random.nextBytes(salt);
@@ -29,7 +31,7 @@ public final class BackupCipher {
     }
 
     public static byte[] decrypt(byte[] file, String password) throws GeneralSecurityException {
-        if (file.length < 52 || file.length > MAX_BYTES
+        if (file.length < OVERHEAD_BYTES || file.length > MAX_BYTES
                 || !Arrays.equals(Arrays.copyOf(file, 8), MAGIC)) {
             throw new GeneralSecurityException("invalid backup");
         }

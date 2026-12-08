@@ -1,5 +1,6 @@
 package com.tangguo.gateway.api;
 
+import com.tangguo.gateway.datasource.BackupCipher;
 import com.tangguo.gateway.datasource.DataSourceBackupService;
 import com.tangguo.gateway.security.ActorContext;
 import jakarta.validation.Valid;
@@ -20,7 +21,7 @@ public class DataSourceBackupController {
     public record ExportRequest(@NotNull @Size(min=12, max=256) String password,
             @NotEmpty @Size(max=1000) List<@NotBlank String> dataSourceIds) {}
     public record ImportRequest(@NotNull @Size(min=12, max=256) String password,
-            @NotBlank @Size(max=7_000_000) String file) {}
+            @NotBlank @Size(max=BackupCipher.MAX_BASE64_CHARS) String file) {}
 
     @PostMapping("/export")
     ResponseEntity<byte[]> exportFile(@Valid @RequestBody ExportRequest request) {

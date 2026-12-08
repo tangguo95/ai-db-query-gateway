@@ -159,6 +159,16 @@ public class DataSourceRepository {
                 id);
     }
 
+    public boolean isDeleted(String id) {
+        return !jdbcTemplate.queryForList("SELECT id FROM data_source_config WHERE id = ? AND deleted = 1",
+                String.class, id).isEmpty();
+    }
+
+    public String deletedIdByName(String name) {
+        return jdbcTemplate.queryForList("SELECT id FROM data_source_config WHERE name = ? AND deleted = 1",
+                String.class, name).stream().findFirst().orElse(null);
+    }
+
     private DataSourceConfig map(ResultSet resultSet, int rowNum) throws SQLException {
         return new DataSourceConfig(
                 resultSet.getString("id"),

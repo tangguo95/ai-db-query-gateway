@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -101,7 +102,11 @@ public class DataSourceService {
     }
 
     DataSourceView createFromBackup(DataSourceCreateRequest request, String actor, int connectionTimeout, boolean resolveHost) {
-        String id = UUID.randomUUID().toString();
+        return create(request, actor, connectionTimeout, resolveHost, UUID.randomUUID().toString(), repository::insert);
+    }
+
+    DataSourceView create(DataSourceCreateRequest request, String actor, int connectionTimeout,
+            boolean resolveHost, String id, Consumer<DataSourceConfig> save) {
         auditService.record(new AuditCommand(
                 actor,
                 ActorType.ADMIN,
@@ -143,7 +148,7 @@ public class DataSourceService {
                 now,
                 now);
         try {
-            repository.insert(config);
+            save.accept(config);
         } catch (DuplicateKeyException exception) {
             secretStore.delete(secretRef);
             throw new GatewayException(HttpStatus.CONFLICT, "DATASOURCE_NAME_EXISTS", "数据源名称已存在");

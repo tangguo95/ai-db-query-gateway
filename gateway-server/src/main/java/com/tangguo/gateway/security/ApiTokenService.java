@@ -58,12 +58,29 @@ public class ApiTokenService {
         validateResourceScope(request.dataSourceIds(), serverIds, clusterIds);
         List<String> permissions = permissions(DEFAULT_PERMISSIONS, serverIds, clusterIds);
         String id = UUID.randomUUID().toString();
+        Instant expiresAt = Instant.now().plus(
+                request.expiresInDays() == null ? 30 : request.expiresInDays(), ChronoUnit.DAYS);
+        TokenCreated created = issue(id, request.name(), request.dataSourceIds(), permissions, expiresAt);
+        auditService.record(AuditCommand.simple(
+                actor,
+                ActorType.ADMIN,
+                "TOKEN_CREATED",
+                "SUCCESS",
+                java.util.Map.of("tokenId", id, "name", request.name(), "dataSourceIds", request.dataSourceIds(), "serverIds", serverIds, "clusterIds", clusterIds)));
+        return created;
+    }
+
+    public TokenCreated restore(String id, String name, List<String> dataSourceIds, List<String> serverIds,
+            List<String> clusterIds, List<String> backedUpPermissions, Instant expiresAt) {
+        List<String> base = backedUpPermissions.stream().filter(DEFAULT_PERMISSIONS::contains).distinct().toList();
+        return issue(id, name, dataSourceIds, permissions(base, serverIds, clusterIds), expiresAt);
+    }
+
+    private TokenCreated issue(String id, String name, List<String> dataSourceIds, List<String> permissions, Instant expiresAt) {
         byte[] random = new byte[32];
         new SecureRandom().nextBytes(random);
         String rawToken = "gwy_" + Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         Instant now = Instant.now();
-        Instant expiresAt = now.plus(
-                request.expiresInDays() == null ? 30 : request.expiresInDays(), ChronoUnit.DAYS);
         try {
             jdbcTemplate.update(
                     """
@@ -72,23 +89,16 @@ public class ApiTokenService {
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     id,
-                    request.name(),
+                    name,
                     BootstrapService.sha256(rawToken),
-                    objectMapper.writeValueAsString(request.dataSourceIds()),
+                    objectMapper.writeValueAsString(dataSourceIds),
                     objectMapper.writeValueAsString(permissions),
                     expiresAt.toString(),
                     now.toString());
         } catch (JacksonException exception) {
             throw new IllegalStateException("令牌作用域序列化失败", exception);
         }
-        auditService.record(AuditCommand.simple(
-                actor,
-                ActorType.ADMIN,
-                "TOKEN_CREATED",
-                "SUCCESS",
-                java.util.Map.of("tokenId", id, "name", request.name(), "dataSourceIds", request.dataSourceIds(), "serverIds", request.serverIds() == null ? List.of() : request.serverIds(), "clusterIds", request.clusterIds() == null ? List.of() : request.clusterIds())));
-        return new TokenCreated(
-                id, request.name(), rawToken, request.dataSourceIds(), permissions, expiresAt, now);
+        return new TokenCreated(id, name, rawToken, dataSourceIds, permissions, expiresAt, now);
     }
 
     public List<TokenView> list() {

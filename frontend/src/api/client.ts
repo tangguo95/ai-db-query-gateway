@@ -56,11 +56,20 @@ export class ApiError extends Error {
   }
 }
 
-export async function exportDataSourceBackup(password: string, dataSourceIds: string[]): Promise<Blob> {
-  const response = await fetch('/api/datasources/backup/export', {
+export interface ConfigurationBackupSelection {
+  dataSourceIds: string[]
+  serverIds: string[]
+  clusterIds: string[]
+  tokenIds: string[]
+  securitySettings: boolean
+  adminProfile: boolean
+}
+
+export async function exportConfigurationBackup(password: string, selection?: ConfigurationBackupSelection): Promise<Blob> {
+  const response = await fetch('/api/configuration/backup/export', {
     method: 'POST', credentials: 'include', cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...csrfHeader() },
-    body: JSON.stringify({ password, dataSourceIds })
+    body: JSON.stringify({ password, all: !selection, selection })
   })
   if (!response.ok) {
     if (response.status === 401) window.dispatchEvent(new CustomEvent('gateway:unauthorized'))
@@ -70,9 +79,39 @@ export async function exportDataSourceBackup(password: string, dataSourceIds: st
   return response.blob()
 }
 
-export function importDataSourceBackup(password: string, file: string) {
-  return request<{ items: { name: string; status: string; message: string }[] }>('/api/datasources/backup/import', {
-    method: 'POST', body: JSON.stringify({ password, file })
+export interface BackupResource {
+  id: string
+  name: string
+}
+
+export interface ConfigurationBackupPreview {
+  version: number
+  dataSources: BackupResource[]
+  servers: BackupResource[]
+  kubernetesClusters: BackupResource[]
+  tokens: BackupResource[]
+  securitySettings: boolean
+  adminProfile: boolean
+}
+
+export interface ConfigurationImportItem {
+  type: 'DATASOURCE' | 'SERVER' | 'KUBERNETES' | 'TOKEN' | 'SECURITY' | 'PROFILE'
+  name: string
+  status: 'IMPORTED' | 'SKIPPED' | 'FAILED'
+  message: string
+  token?: string
+}
+
+export function previewConfigurationBackup(password: string, file: string) {
+  return request<ConfigurationBackupPreview>('/api/configuration/backup/preview', {
+    method: 'POST', body: JSON.stringify({ password, file }), cache: 'no-store'
+  })
+}
+
+export function importConfigurationBackup(password: string, file: string, selection?: ConfigurationBackupSelection,
+  confirmCloudDataRisk = false) {
+  return request<{ items: ConfigurationImportItem[]; warning?: string }>('/api/configuration/backup/import', {
+    method: 'POST', body: JSON.stringify({ password, file, all: !selection, selection, confirmCloudDataRisk }), cache: 'no-store'
   })
 }
 
