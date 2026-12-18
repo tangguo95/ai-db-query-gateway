@@ -234,6 +234,21 @@ function sourceNames(ids?: string[]): string {
   return ids.map((id) => dataSources.value.find((source) => source.id === id)?.name ?? id).join(' · ')
 }
 
+function sourceScopeLabel(source: DataSourceSummary): string {
+  if (source.enabled && source.readOnlyStatus !== 'BLOCKED') return `${source.name} · 可用`
+  return `${source.name} · ${scopeForm.dataSourceIds.includes(source.id) ? '当前不可用，可保留或移除' : '不可用'}`
+}
+
+function serverScopeLabel(server: ServerSummary): string {
+  if (server.enabled) return `${server.name} · ${server.fullAccess ? '完整权限' : '查询模式'}`
+  return `${server.name} · ${scopeForm.serverIds.includes(server.id) ? '当前不可用，可保留或移除' : '不可用'}`
+}
+
+function clusterScopeLabel(cluster: KubernetesCluster): string {
+  if (cluster.enabled) return `${cluster.name} · 只读查询`
+  return `${cluster.name} · ${scopeForm.clusterIds.includes(cluster.id) ? '当前不可用，可保留或移除' : '不可用'}`
+}
+
 onMounted(load)
 </script>
 
@@ -391,7 +406,7 @@ onMounted(load)
     >
       <div class="scope-preservation">
         <strong>原 Token 保持不变</strong>
-        <p>这里只更新数据源、服务器和 Kubernetes 授权范围，不修改令牌内容、有效期或 MCP 配置。</p>
+        <p>这里只更新数据源、服务器和 Kubernetes 授权范围，不修改令牌内容、有效期或 MCP 配置。原授权中暂时不可用的资源可以保留或移除，新增绑定仍要求资源可用。</p>
       </div>
       <el-form v-if="editingToken" label-position="top">
         <el-form-item label="令牌">
@@ -409,7 +424,7 @@ onMounted(load)
             <el-option
               v-for="source in dataSources"
               :key="source.id"
-              :label="`${source.name} · ${source.enabled && source.readOnlyStatus !== 'BLOCKED' ? '可用' : '不可用，请移除'}`"
+              :label="sourceScopeLabel(source)"
               :value="source.id"
               :disabled="(!source.enabled || source.readOnlyStatus === 'BLOCKED') && !scopeForm.dataSourceIds.includes(source.id)"
             />
@@ -418,13 +433,13 @@ onMounted(load)
         <el-form-item label="允许访问的服务器">
           <el-select v-model="scopeForm.serverIds" multiple style="width: 100%" placeholder="可只选择服务器">
             <el-option v-for="server in servers" :key="server.id" :value="server.id" :disabled="!server.enabled && !scopeForm.serverIds.includes(server.id)"
-              :label="`${server.name} · ${!server.enabled ? '不可用，请移除' : server.fullAccess ? '完整权限' : '查询模式'}`" />
+              :label="serverScopeLabel(server)" />
           </el-select>
         </el-form-item>
         <el-form-item label="允许访问的 Kubernetes 集群">
           <el-select v-model="scopeForm.clusterIds" multiple style="width: 100%" placeholder="可只选择集群">
             <el-option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id"
-              :disabled="!cluster.enabled && !scopeForm.clusterIds.includes(cluster.id)" :label="`${cluster.name} · ${cluster.enabled ? '只读查询' : '不可用，请移除'}`" />
+              :disabled="!cluster.enabled && !scopeForm.clusterIds.includes(cluster.id)" :label="clusterScopeLabel(cluster)" />
           </el-select>
         </el-form-item>
         <label class="risk-confirm" :class="{ checked: scopeForm.rawDataAcknowledged }">

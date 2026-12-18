@@ -111,6 +111,53 @@ describe('API client security behavior', () => {
     expect(String(options.body)).not.toContain('timeoutSeconds')
   })
 
+  it('tests a draft data source connection with the same strict create payload', async () => {
+    document.cookie = 'XSRF-TOKEN=proof; path=/'
+    vi.mocked(fetch).mockResolvedValue(response(200, {
+      reachable: true,
+      readOnlyStatus: 'COMPATIBILITY',
+      enabled: true,
+      databaseVersion: '8.4.6',
+      account: 'reader@%',
+      findings: [],
+      message: '连接检查通过，查询操作由网关统一执行只读控制'
+    }))
+
+    const result = await api.testDataSourceConnection({
+      name: 'orders',
+      databaseType: 'MYSQL',
+      host: 'db.internal',
+      port: 3306,
+      database: 'orders',
+      username: 'reader',
+      password: 'secret',
+      tlsMode: 'VERIFY_IDENTITY',
+      timeoutSeconds: 10,
+      allowCompatibility: false
+    })
+
+    expect(fetch).toHaveBeenCalledWith('/api/datasources/test-connection', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'orders',
+        databaseType: 'MYSQL',
+        host: 'db.internal',
+        port: 3306,
+        database: 'orders',
+        username: 'reader',
+        password: 'secret',
+        properties: { tlsMode: 'VERIFY_IDENTITY' },
+        allowCompatibility: false,
+        queryTimeoutSeconds: 10
+      }),
+      headers: expect.objectContaining({
+        'X-XSRF-TOKEN': 'proof'
+      })
+    }))
+    expect(result.reachable).toBe(true)
+    expect(result.databaseVersion).toBe('8.4.6')
+  })
+
   it('maps safe partial updates without inventing redacted connection values', async () => {
     document.cookie = 'XSRF-TOKEN=proof; path=/'
     vi.mocked(fetch).mockResolvedValue(response(200, {

@@ -210,6 +210,21 @@ function dataSource(raw: JsonRecord): DataSourceSummary {
   }
 }
 
+function dataSourceCreatePayload(body: CreateDataSourceRequest): JsonRecord {
+  return {
+    name: body.name,
+    databaseType: body.databaseType,
+    host: body.host,
+    port: body.port,
+    database: body.database,
+    username: body.username,
+    password: body.password,
+    properties: { tlsMode: body.tlsMode },
+    allowCompatibility: body.allowCompatibility,
+    queryTimeoutSeconds: body.timeoutSeconds
+  }
+}
+
 function queryResponse(raw: JsonRecord): QueryResponse {
   const nestedResult = raw.result && typeof raw.result === 'object' ? raw.result : undefined
   const result = nestedResult ?? {}
@@ -371,20 +386,14 @@ export const api = {
     '/api/datasources',
     {
       method: 'POST',
-      body: JSON.stringify({
-        name: body.name,
-        databaseType: body.databaseType,
-        host: body.host,
-        port: body.port,
-        database: body.database,
-        username: body.username,
-        password: body.password,
-        properties: { tlsMode: body.tlsMode },
-        allowCompatibility: body.allowCompatibility,
-        queryTimeoutSeconds: body.timeoutSeconds
-      })
+      body: JSON.stringify(dataSourceCreatePayload(body))
     }
   )),
+  testDataSourceConnection: (body: CreateDataSourceRequest) =>
+    request<DataSourceTestResult>('/api/datasources/test-connection', {
+      method: 'POST',
+      body: JSON.stringify(dataSourceCreatePayload(body))
+    }),
   updateDataSource: async (id: string, body: UpdateDataSourceRequest) => {
     const payload: JsonRecord = {}
     if (body.name !== undefined) payload.name = body.name

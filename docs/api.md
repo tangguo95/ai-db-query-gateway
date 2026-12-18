@@ -16,7 +16,8 @@
 | `GET` | `/api/dashboard` | 安全状态汇总 |
 | `GET/PUT` | `/api/settings/query-approval` | 查看/修改高风险 AI 查询审批开关 |
 | `GET/PUT` | `/api/settings/data-source-recovery` | 查看/修改隔离数据源的自动连接复检开关 |
-| `GET/POST` | `/api/datasources` | 列表/新增数据源 |
+| `GET/POST` | `/api/datasources` | 列表/新增数据源（新增前会校验连通性） |
+| `POST` | `/api/datasources/test-connection` | 测试待保存的数据源连接，不保存凭据 |
 | `GET/PUT/DELETE` | `/api/datasources/{id}` | 查看/更新/软删除 |
 | `POST` | `/api/datasources/{id}/test` | 连接复检（不读取账号授权） |
 | `GET` | `/api/datasources/{id}/metadata/schemas` | Schema 元数据 |
@@ -51,6 +52,11 @@
 修改 `autoRetryConnectionChecks`；设置写入本地 `app_setting`，优先级高于启动时的
 `GATEWAY_DATASOURCE_AUTO_RETRY_CONNECTION_CHECKS` 默认环境变量。开启后，后台只对连接状态为
 `UNKNOWN` 且已隔离的数据源执行连接检查，成功后恢复启用；不会执行或重试任何生产 SQL。
+
+新增数据源时先调用 `POST /api/datasources/test-connection` 测试待保存连接，该接口使用临时连接，
+不写入数据源或凭据。`POST /api/datasources` 保存时会在服务端再次校验连通性，仅在连接成功后
+写入并启用为 `COMPATIBILITY`；连接失败不会新增数据源或保存凭据。备份导入的数据源仍以
+`UNKNOWN` 隔离状态恢复，等待后续连接复检。
 
 ## AI 接口
 
@@ -135,5 +141,7 @@ Schema、表、风险原因、数据源只读等级、参数数量、SQL 指纹�
 
 令牌创建和范围更新支持可选的 `clusterIds` 数组。旧调用方省略该字段时，创建令牌不授予集群权限，
 更新令牌则保留原集群范围；传空数组可撤销集群权限。至少需要一个数据源、服务器或集群范围。
+更新范围时，原授权中暂时不可用的数据源、服务器或集群可以保留或移除，不会阻止调整其它资源；
+新加入范围的资源仍必须已启用并通过连接检查，已删除或不存在的资源必须移除。
 集群配置中的 kubeconfig 不回显；编辑时留空保留原配置。连接测试只验证 API 连通性，具体资源权限
 在查询时由 Kubernetes RBAC 校验。删除配置同时移除令牌对应授权，不操作集群内任何资源。

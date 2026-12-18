@@ -241,7 +241,7 @@ open "native/statusbar/build/AI DB Query Gateway.app"
 
 ## 使用 MCP 连接 AI
 
-1. 在网页中新增并测试数据源或 Linux 服务器。
+1. 在网页中先测试连接，再新增数据源或 Linux 服务器。
 2. 创建短期令牌，只勾选客户端需要的数据源和服务器，并确认结果可能发送给 AI 的提示。
 3. 在终端把令牌保存到本机安全存储。macOS 使用 Keychain：
 

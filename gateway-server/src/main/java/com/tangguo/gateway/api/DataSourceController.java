@@ -42,6 +42,11 @@ public class DataSourceController {
         return dataSourceService.create(request, actorContext.actor());
     }
 
+    @PostMapping("/test-connection")
+    DataSourceTestResult testConnection(@Valid @RequestBody DataSourceCreateRequest request) {
+        return dataSourceService.testConnection(request, actorContext.actor());
+    }
+
     @GetMapping("/{id}")
     DataSourceView get(@PathVariable String id) {
         return dataSourceService.get(id);

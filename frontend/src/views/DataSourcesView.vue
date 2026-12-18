@@ -18,6 +18,10 @@ const error = ref('')
 const dataSources = ref<DataSourceSummary[]>([])
 const createOpen = ref(false)
 const creating = ref(false)
+const testingDraft = ref(false)
+const connectionVerified = ref(false)
+const connectionMessage = ref('')
+let formRevision = 0
 const editOpen = ref(false)
 const updating = ref(false)
 const editingSource = ref<DataSourceSummary | null>(null)
@@ -94,6 +98,13 @@ watch(() => form.databaseType, (next, previous) => {
   if (form.port === previousDefault) form.port = next === 'OCEANBASE_ORACLE' ? 2883 : 3306
 })
 
+// 修改任意新增字段都撤销上次测试结果，防止旧连接的成功状态用于新参数。
+watch(form, () => {
+  formRevision++
+  connectionVerified.value = false
+  connectionMessage.value = ''
+}, { deep: true, flush: 'sync' })
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -110,6 +121,8 @@ async function load() {
 
 function openCreate() {
   Object.assign(form, defaultForm())
+  connectionVerified.value = false
+  connectionMessage.value = ''
   createOpen.value = true
 }
 
@@ -142,45 +155,65 @@ function showTestOutcome(checked: DataSourceTestResult, saved: boolean) {
   }
 }
 
-async function create() {
+function createPayload(): CreateDataSourceRequest {
+  return {
+    ...form,
+    name: form.name.trim(),
+    host: form.host.trim(),
+    database: form.database.trim(),
+    username: form.username.trim()
+  }
+}
+
+function validateCreateForm(): boolean {
   if (!form.name.trim() || !form.host.trim() || !form.database.trim() || !form.username.trim() || !form.password) {
     ElMessage.warning('请填写名称、主机、数据库、用户名和密码')
-    return
+    return false
   }
   if (form.timeoutSeconds < 5 || form.timeoutSeconds > 30) {
     ElMessage.warning('查询超时必须在 5–30 秒之间')
+    return false
+  }
+  return true
+}
+
+async function testDraftConnection() {
+  if (!validateCreateForm()) return
+  testingDraft.value = true
+  connectionVerified.value = false
+  connectionMessage.value = ''
+  const revision = formRevision
+  try {
+    const checked = await api.testDataSourceConnection(createPayload())
+    if (revision !== formRevision) return
+    connectionVerified.value = checked.reachable
+    const version = checked.databaseVersion ? `；数据库版本：${checked.databaseVersion}` : ''
+    connectionMessage.value = `${checked.message || '连接测试通过，可以确认新增'}${version}`
+  } catch (cause) {
+    if (revision === formRevision) connectionMessage.value = errorMessage(cause)
+  } finally {
+    testingDraft.value = false
+  }
+}
+
+async function create() {
+  if (!validateCreateForm()) return
+  if (!connectionVerified.value) {
+    ElMessage.warning('请先测试连接，通过后才能新增')
     return
   }
   creating.value = true
-  let saved: DataSourceSummary
   try {
-    const payload: CreateDataSourceRequest = {
-      ...form,
-      name: form.name.trim(),
-      host: form.host.trim(),
-      database: form.database.trim(),
-      username: form.username.trim()
-    }
-    saved = await api.createDataSource(payload)
-  } catch (cause) {
-    ElMessage.error(errorMessage(cause))
-    creating.value = false
-    return
-  }
-
-  form.password = ''
-  createOpen.value = false
-  setTesting(saved.id, true)
-  let checked: DataSourceTestResult | undefined
-  try {
-    checked = await api.testDataSource(saved.id)
-    showTestOutcome(checked, true)
-  } catch (cause) {
-    ElMessage.error(`数据源已保存但检测失败，系统已保持隔离；请编辑连接字段后重试。${errorMessage(cause)}`)
-  } finally {
+    await api.createDataSource(createPayload())
+    form.password = ''
+    createOpen.value = false
+    ElMessage.success('数据源已新增并启用')
     await load()
-    if (checked) applyTestResult(saved.id, checked)
-    setTesting(saved.id, false)
+  } catch (cause) {
+    // 保存时服务端会再次校验连通性；失败后需要重新测试再提交。
+    connectionVerified.value = false
+    connectionMessage.value = errorMessage(cause)
+  } finally {
     creating.value = false
   }
 }
@@ -519,7 +552,7 @@ onMounted(load)
     >
       <div class="dialog-note">
         <span>只读</span>
-        <p><strong>查询统一通过网关执行。</strong>SQL AST、只读事务和 executeQuery 等多层控制会将操作限制为只读查询。</p>
+        <p><strong>查询统一通过网关执行。</strong>SQL AST、只读事务和 executeQuery 等多层控制会将操作限制为只读查询。请先测试连接，通过后才能新增数据源。</p>
       </div>
       <el-form label-position="top">
         <div class="form-grid">
@@ -565,9 +598,23 @@ onMounted(load)
           </el-form-item>
         </div>
       </el-form>
+      <el-alert
+        v-if="connectionMessage"
+        class="connection-alert"
+        :title="connectionMessage"
+        :type="connectionVerified ? 'success' : 'error'"
+        :closable="false"
+        show-icon
+      />
       <template #footer>
-        <el-button @click="createOpen = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="create">保存并检查连接</el-button>
+        <el-button :disabled="creating || testingDraft" @click="createOpen = false">取消</el-button>
+        <el-button :loading="testingDraft" :disabled="creating" @click="testDraftConnection">测试连接</el-button>
+        <el-button
+          type="primary"
+          :loading="creating"
+          :disabled="!connectionVerified || testingDraft"
+          @click="create"
+        >确认新增</el-button>
       </template>
     </el-dialog>
 
@@ -925,6 +972,10 @@ dd {
   margin: 0;
   font-size: 13px;
   line-height: 1.6;
+}
+
+.connection-alert {
+  margin-top: 14px;
 }
 
 .redaction-note {

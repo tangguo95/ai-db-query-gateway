@@ -27,21 +27,25 @@ class ApiTokenServiceTest {
         SingleConnectionDataSource dataSource =
                 new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
         jdbcTemplate = new JdbcTemplate(dataSource);
+        executeMigration("/db/migration/V1__initial_schema.sql");
+        executeMigration("/db/migration/V7__server_management.sql");
+        executeMigration("/db/migration/V8__kubernetes_connections.sql");
+        service = new ApiTokenService(
+                jdbcTemplate,
+                new ObjectMapper(),
+                new GatewayProperties(),
+                mock(AuditService.class));
+    }
+
+    private void executeMigration(String resource) throws Exception {
         String migration = new String(
-                getClass()
-                        .getResourceAsStream("/db/migration/V1__initial_schema.sql")
-                        .readAllBytes(),
+                getClass().getResourceAsStream(resource).readAllBytes(),
                 StandardCharsets.UTF_8);
         for (String statement : migration.split(";")) {
             if (!statement.isBlank()) {
                 jdbcTemplate.execute(statement);
             }
         }
-        service = new ApiTokenService(
-                jdbcTemplate,
-                new ObjectMapper(),
-                new GatewayProperties(),
-                mock(AuditService.class));
     }
 
     @Test
@@ -108,6 +112,121 @@ class ApiTokenServiceTest {
     }
 
     @Test
+    void updatesScopeWhileKeepingExistingUnavailableDataSource() {
+        insertDataSource("strict", "STRICT", true, false);
+        insertDataSource("new-source", "COMPATIBILITY", true, false);
+        var created = service.create(request("strict"), "admin");
+        jdbcTemplate.update(
+                "UPDATE data_source_config SET enabled = 0, read_only_status = 'UNKNOWN' WHERE id = ?",
+                "strict");
+
+        var updated = service.updateScope(
+                created.id(),
+                new TokenScopeUpdateRequest(List.of("strict", "new-source"), true),
+                "admin");
+
+        assertThat(updated.dataSourceIds()).containsExactly("strict", "new-source");
+    }
+
+    @Test
+    void scopeUpdateStillRejectsAddingNewUnavailableDataSource() {
+        insertDataSource("existing", "STRICT", true, false);
+        insertDataSource("isolated", "COMPATIBILITY", false, false);
+        var created = service.create(request("existing"), "admin");
+        jdbcTemplate.update(
+                "UPDATE data_source_config SET enabled = 0, read_only_status = 'UNKNOWN' WHERE id = ?",
+                "existing");
+
+        assertThatThrownBy(() -> service.updateScope(
+                        created.id(),
+                        new TokenScopeUpdateRequest(List.of("existing", "isolated"), true),
+                        "admin"))
+                .isInstanceOfSatisfying(
+                        GatewayException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("DATASOURCE_NOT_AVAILABLE"));
+        assertThat(service.list().getFirst().dataSourceIds()).containsExactly("existing");
+    }
+
+    @Test
+    void scopeUpdateRejectsRetainingDeletedDataSource() {
+        insertDataSource("strict", "STRICT", true, false);
+        var created = service.create(request("strict"), "admin");
+        jdbcTemplate.update("UPDATE data_source_config SET deleted = 1 WHERE id = ?", "strict");
+
+        assertThatThrownBy(() -> service.updateScope(
+                        created.id(),
+                        new TokenScopeUpdateRequest(List.of("strict"), true),
+                        "admin"))
+                .isInstanceOfSatisfying(
+                        GatewayException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("DATASOURCE_NOT_AVAILABLE"));
+    }
+
+    @Test
+    void updatesScopeWhileKeepingExistingUnavailableServerButRejectsNewUnavailableServer() {
+        insertDataSource("strict", "STRICT", true, false);
+        insertDataSource("another", "COMPATIBILITY", true, false);
+        insertServer("existing-server", true);
+        insertServer("disabled-server", false);
+        var created = service.create(
+                new TokenCreateRequest(
+                        "test-token", List.of("strict"), 30, true, List.of("existing-server"), null),
+                "admin");
+        jdbcTemplate.update("UPDATE server_config SET enabled = 0 WHERE id = ?", "existing-server");
+
+        var updated = service.updateScope(
+                created.id(),
+                new TokenScopeUpdateRequest(
+                        List.of("strict", "another"), true, List.of("existing-server"), null),
+                "admin");
+
+        assertThat(updated.serverIds()).containsExactly("existing-server");
+        assertThatThrownBy(() -> service.updateScope(
+                        created.id(),
+                        new TokenScopeUpdateRequest(
+                                List.of("strict", "another"),
+                                true,
+                                List.of("existing-server", "disabled-server"),
+                                null),
+                        "admin"))
+                .isInstanceOfSatisfying(
+                        GatewayException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("SERVER_NOT_AVAILABLE"));
+    }
+
+    @Test
+    void updatesScopeWhileKeepingExistingUnavailableClusterButRejectsNewUnavailableCluster() {
+        insertDataSource("strict", "STRICT", true, false);
+        insertCluster("existing-cluster", true);
+        insertCluster("disabled-cluster", false);
+        var created = service.create(
+                new TokenCreateRequest(
+                        "test-token", List.of("strict"), 30, true, null, List.of("existing-cluster")),
+                "admin");
+        jdbcTemplate.update(
+                "UPDATE kubernetes_config SET enabled = 0 WHERE id = ?", "existing-cluster");
+
+        var updated = service.updateScope(
+                created.id(),
+                new TokenScopeUpdateRequest(
+                        List.of("strict"), true, null, List.of("existing-cluster")),
+                "admin");
+
+        assertThat(updated.clusterIds()).containsExactly("existing-cluster");
+        assertThatThrownBy(() -> service.updateScope(
+                        created.id(),
+                        new TokenScopeUpdateRequest(
+                                List.of("strict"),
+                                true,
+                                null,
+                                List.of("existing-cluster", "disabled-cluster")),
+                        "admin"))
+                .isInstanceOfSatisfying(
+                        GatewayException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("KUBERNETES_NOT_AVAILABLE"));
+    }
+
+    @Test
     void expiredTokenScopeCannotBeChanged() {
         insertDataSource("strict", "STRICT", true, false);
         var created = service.create(request("strict"), "admin");
@@ -143,5 +262,31 @@ class ApiTokenServiceTest {
                 status,
                 enabled ? 1 : 0,
                 allowCompatibility ? 1 : 0);
+    }
+
+    private void insertServer(String id, boolean enabled) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO server_config(id, name, secret_ref, enabled, full_access, updated_at)
+                VALUES (?, ?, ?, ?, 0, '2026-07-30T00:00:00Z')
+                """,
+                id,
+                id,
+                "secret-" + id,
+                enabled ? 1 : 0);
+    }
+
+    private void insertCluster(String id, boolean enabled) {
+        jdbcTemplate.update(
+                """
+                INSERT INTO kubernetes_config(
+                    id, name, secret_ref, context_name, namespaces,
+                    allow_container_query, enabled, updated_at
+                ) VALUES (?, ?, ?, 'ctx', '["default"]', 0, ?, '2026-07-30T00:00:00Z')
+                """,
+                id,
+                id,
+                "secret-" + id,
+                enabled ? 1 : 0);
     }
 }

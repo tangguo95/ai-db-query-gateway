@@ -51,6 +51,8 @@ public class DataSourceService {
             "PUBLIC",
             "OUTLN",
             "XDB");
+    private static final int CONNECTION_CHECK_TIMEOUT_SECONDS = 5;
+    private static final String CONNECTION_PASSED_MESSAGE = "连接检查通过，查询操作由网关统一执行只读控制";
 
     private final DataSourceRepository repository;
     private final SecretStore secretStore;
@@ -98,7 +100,25 @@ public class DataSourceService {
     }
 
     public DataSourceView create(DataSourceCreateRequest request, String actor) {
-        return createFromBackup(request, actor, 5, true);
+        String id = UUID.randomUUID().toString();
+        recordCreateRequested(request, actor, id);
+        validateEndpoint(request.host(), request.port(), request.properties());
+        ConnectionSecret secret = connectionSecret(request);
+        // 只有先通过真实连接校验才写入数据源和凭据，避免新增不可用配置。
+        DataSourceTestResult verified = inspectConnection(request.databaseType(), secret);
+        Instant now = Instant.now();
+        return persistNew(
+                request,
+                actor,
+                id,
+                secret,
+                CONNECTION_CHECK_TIMEOUT_SECONDS,
+                repository::insert,
+                ReadOnlyStatus.COMPATIBILITY,
+                true,
+                verified.message(),
+                now,
+                now);
     }
 
     DataSourceView createFromBackup(DataSourceCreateRequest request, String actor, int connectionTimeout, boolean resolveHost) {
@@ -107,6 +127,25 @@ public class DataSourceService {
 
     DataSourceView create(DataSourceCreateRequest request, String actor, int connectionTimeout,
             boolean resolveHost, String id, Consumer<DataSourceConfig> save) {
+        recordCreateRequested(request, actor, id);
+        validateEndpoint(request.host(), request.port(), request.properties(), resolveHost);
+        ConnectionSecret secret = connectionSecret(request);
+        Instant now = Instant.now();
+        return persistNew(
+                request,
+                actor,
+                id,
+                secret,
+                connectionTimeout,
+                save,
+                ReadOnlyStatus.UNKNOWN,
+                false,
+                null,
+                null,
+                now);
+    }
+
+    private void recordCreateRequested(DataSourceCreateRequest request, String actor, String id) {
         auditService.record(new AuditCommand(
                 actor,
                 ActorType.ADMIN,
@@ -121,30 +160,35 @@ public class DataSourceService {
                 null,
                 null,
                 null));
-        validateEndpoint(request.host(), request.port(), request.properties(), resolveHost);
+    }
+
+    private DataSourceView persistNew(
+            DataSourceCreateRequest request,
+            String actor,
+            String id,
+            ConnectionSecret secret,
+            int connectionTimeout,
+            Consumer<DataSourceConfig> save,
+            ReadOnlyStatus initialStatus,
+            boolean initialEnabled,
+            String initialMessage,
+            Instant testedAt,
+            Instant now) {
         String secretRef = "gateway.datasource." + UUID.randomUUID();
-        ConnectionSecret secret = new ConnectionSecret(
-                request.host().trim(),
-                request.port(),
-                request.database().trim(),
-                request.username().trim(),
-                request.password(),
-                request.properties());
         putSecret(secretRef, secret);
-        Instant now = Instant.now();
         DataSourceConfig config = new DataSourceConfig(
                 id,
                 request.name().trim(),
                 request.databaseType(),
                 secretRef,
                 1,
-                ReadOnlyStatus.UNKNOWN,
-                false,
+                initialStatus,
+                initialEnabled,
                 request.allowCompatibility(),
                 request.queryTimeoutSeconds() == null ? 10 : request.queryTimeoutSeconds(),
                 connectionTimeout,
-                null,
-                null,
+                testedAt,
+                initialMessage,
                 now,
                 now);
         try {
@@ -171,6 +215,119 @@ public class DataSourceService {
                 null,
                 null));
         return view(config);
+    }
+
+    private ConnectionSecret connectionSecret(DataSourceCreateRequest request) {
+        return new ConnectionSecret(
+                request.host().trim(),
+                request.port(),
+                request.database().trim(),
+                request.username().trim(),
+                request.password(),
+                request.properties());
+    }
+
+    /** 配置框中的连接测试使用临时连接，不保存数据源或凭据，也不改变现有数据源状态。 */
+    public DataSourceTestResult testConnection(DataSourceCreateRequest request, String actor) {
+        auditService.record(new AuditCommand(
+                actor,
+                ActorType.ADMIN,
+                "DATASOURCE_TEST_REQUESTED",
+                null,
+                null,
+                null,
+                null,
+                Map.of("name", request.name(), "databaseType", request.databaseType().name()),
+                "REQUESTED",
+                null,
+                null,
+                null,
+                null));
+        try {
+            validateEndpoint(request.host(), request.port(), request.properties());
+            DataSourceTestResult result = inspectConnection(request.databaseType(), connectionSecret(request));
+            auditService.record(new AuditCommand(
+                    actor,
+                    ActorType.ADMIN,
+                    "DATASOURCE_TESTED",
+                    null,
+                    null,
+                    null,
+                    null,
+                    Map.of(
+                            "name",
+                            request.name(),
+                            "databaseType",
+                            request.databaseType().name(),
+                            "readOnlyStatus",
+                            result.readOnlyStatus().name(),
+                            "findings",
+                            result.findings(),
+                            "account",
+                            result.account()),
+                    "SUCCESS",
+                    null,
+                    null,
+                    null,
+                    null));
+            return result;
+        } catch (GatewayException exception) {
+            auditService.record(new AuditCommand(
+                    actor,
+                    ActorType.ADMIN,
+                    "DATASOURCE_TESTED",
+                    null,
+                    null,
+                    null,
+                    null,
+                    Map.of("name", request.name(), "databaseType", request.databaseType().name()),
+                    "FAILED",
+                    null,
+                    null,
+                    null,
+                    exception.code()));
+            throw exception;
+        }
+    }
+
+    private DataSourceTestResult inspectConnection(
+            com.tangguo.gateway.model.DatabaseType databaseType, ConnectionSecret secret) {
+        try {
+            return connections.withTemporaryConnection(
+                    databaseType,
+                    secret,
+                    CONNECTION_CHECK_TIMEOUT_SECONDS,
+                    connection -> inspectMetadata(connection, secret));
+        } catch (GatewayException exception) {
+            throw exception;
+        } catch (SQLException exception) {
+            throw new GatewayException(
+                    HttpStatus.BAD_GATEWAY, "DATABASE_CONNECTION_FAILED", "数据库连接检查失败", exception);
+        } catch (RuntimeException exception) {
+            throw new GatewayException(
+                    HttpStatus.BAD_GATEWAY, "DATABASE_CONNECTION_FAILED", "数据库连接检查失败", exception);
+        }
+    }
+
+    private DataSourceTestResult inspectMetadata(Connection connection, ConnectionSecret secret)
+            throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        String databaseVersion = metadata.getDatabaseProductVersion();
+        String metadataAccount = metadata.getUserName();
+        String account = metadataAccount == null ? "" : metadataAccount;
+        ReadOnlyStatus status = ReadOnlyStatus.COMPATIBILITY;
+        List<String> findings = new ArrayList<>(List.of("查询操作由网关统一执行只读控制"));
+        if ("DISABLED".equals(secret.properties().getOrDefault("tlsMode", "REQUIRED"))) {
+            findings.add("TLS 已禁用，数据库链路为明文传输");
+        }
+        return new DataSourceTestResult(
+                true,
+                status,
+                true,
+                databaseVersion,
+                account,
+                List.copyOf(findings),
+                CONNECTION_PASSED_MESSAGE);
     }
 
     public DataSourceView update(String id, DataSourceUpdateRequest request, String actor) {

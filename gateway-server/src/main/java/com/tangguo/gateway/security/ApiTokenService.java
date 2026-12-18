@@ -144,7 +144,14 @@ public class ApiTokenService {
         // 老客户端不传服务器范围时保留已有授权；显式空数组表示撤销服务器授权。
         List<String> serverIds = request.serverIds() == null ? current.serverIds() : request.serverIds().stream().distinct().toList();
         List<String> clusterIds = request.clusterIds() == null ? current.clusterIds() : request.clusterIds().stream().distinct().toList();
-        validateResourceScope(dataSourceIds, serverIds, clusterIds);
+        // 仅校验新增绑定的资源；原授权中暂时不可用的资源可以保留，避免无法调整其它范围。
+        validateResourceScope(
+                dataSourceIds,
+                serverIds,
+                clusterIds,
+                Set.copyOf(current.dataSourceIds()),
+                Set.copyOf(current.serverIds()),
+                Set.copyOf(current.clusterIds()));
         try {
             int changed = jdbcTemplate.update(
                     "UPDATE api_token SET data_source_scope = ?, permissions = ? WHERE id = ?",
@@ -238,24 +245,63 @@ public class ApiTokenService {
     }
 
     private void validateResourceScope(List<String> dataSourceIds, List<String> serverIds, List<String> clusterIds) {
+        validateResourceScope(dataSourceIds, serverIds, clusterIds, Set.of(), Set.of(), Set.of());
+    }
+
+    private void validateResourceScope(
+            List<String> dataSourceIds,
+            List<String> serverIds,
+            List<String> clusterIds,
+            Set<String> retainedDataSourceIds,
+            Set<String> retainedServerIds,
+            Set<String> retainedClusterIds) {
         if (dataSourceIds.isEmpty() && serverIds.isEmpty() && clusterIds.isEmpty()) {
             throw new GatewayException(HttpStatus.BAD_REQUEST, "EMPTY_TOKEN_SCOPE", "至少选择一个数据源、服务器或 Kubernetes 集群");
         }
+        validateClusterScope(clusterIds, retainedClusterIds);
+        validateDataSourceScope(dataSourceIds, retainedDataSourceIds);
+        validateServerScope(serverIds, retainedServerIds);
+    }
+
+    private void validateClusterScope(List<String> clusterIds, Set<String> retainedClusterIds) {
         for (String id : clusterIds) {
-            Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kubernetes_config WHERE id=? AND enabled=1", Integer.class, id);
-            if (count == null || count == 0) throw new GatewayException(HttpStatus.BAD_REQUEST, "KUBERNETES_NOT_AVAILABLE", "令牌只能绑定已通过连接测试的集群");
-        }
-        validateDataSourceScope(dataSourceIds);
-        for (String id : serverIds) {
-            Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM server_config WHERE id=? AND enabled=1", Integer.class, id);
+            if (retainedClusterIds.contains(id)) {
+                Integer existing = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM kubernetes_config WHERE id = ?", Integer.class, id);
+                if (existing == null || existing == 0) {
+                    throw new GatewayException(
+                            HttpStatus.BAD_REQUEST,
+                            "KUBERNETES_NOT_AVAILABLE",
+                            "Kubernetes 集群配置已删除或不存在，请从令牌范围中移除");
+                }
+                continue;
+            }
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM kubernetes_config WHERE id = ? AND enabled = 1", Integer.class, id);
             if (count == null || count == 0) {
-                throw new GatewayException(HttpStatus.BAD_REQUEST, "SERVER_NOT_AVAILABLE", "令牌只能绑定已通过连接测试且启用的服务器");
+                throw new GatewayException(
+                        HttpStatus.BAD_REQUEST,
+                        "KUBERNETES_NOT_AVAILABLE",
+                        "令牌只能绑定已通过连接测试的集群");
             }
         }
     }
 
-    private void validateDataSourceScope(List<String> dataSourceIds) {
+    private void validateDataSourceScope(List<String> dataSourceIds, Set<String> retainedDataSourceIds) {
         for (String dataSourceId : dataSourceIds) {
+            if (retainedDataSourceIds.contains(dataSourceId)) {
+                Integer existing = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM data_source_config WHERE id = ? AND deleted = 0",
+                        Integer.class,
+                        dataSourceId);
+                if (existing == null || existing == 0) {
+                    throw new GatewayException(
+                            HttpStatus.BAD_REQUEST,
+                            "DATASOURCE_NOT_AVAILABLE",
+                            "数据源已删除或不存在，请从令牌范围中移除");
+                }
+                continue;
+            }
             Integer count = jdbcTemplate.queryForObject(
                     """
                     SELECT COUNT(*)
@@ -272,6 +318,30 @@ public class ApiTokenService {
                         HttpStatus.BAD_REQUEST,
                         "DATASOURCE_NOT_AVAILABLE",
                         "令牌只能绑定已启用且通过连接检查的数据源");
+            }
+        }
+    }
+
+    private void validateServerScope(List<String> serverIds, Set<String> retainedServerIds) {
+        for (String id : serverIds) {
+            if (retainedServerIds.contains(id)) {
+                Integer existing = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM server_config WHERE id = ?", Integer.class, id);
+                if (existing == null || existing == 0) {
+                    throw new GatewayException(
+                            HttpStatus.BAD_REQUEST,
+                            "SERVER_NOT_AVAILABLE",
+                            "服务器配置已删除或不存在，请从令牌范围中移除");
+                }
+                continue;
+            }
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM server_config WHERE id = ? AND enabled = 1", Integer.class, id);
+            if (count == null || count == 0) {
+                throw new GatewayException(
+                        HttpStatus.BAD_REQUEST,
+                        "SERVER_NOT_AVAILABLE",
+                        "令牌只能绑定已通过连接测试且启用的服务器");
             }
         }
     }
