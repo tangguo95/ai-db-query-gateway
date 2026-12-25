@@ -659,18 +659,56 @@ a {
 :root[data-theme='dark'] .editor-footer,
 :root[data-theme='dark'] .result-telemetry,
 :root[data-theme='dark'] .checksum,
+:root[data-theme='dark'] .queue-toolbar,
+:root[data-theme='dark'] .payload-review,
+:root[data-theme='dark'] .approval-actions,
+:root[data-theme='dark'] .replace-control,
 :root[data-theme='dark'] .quick-grid button:hover {
   background: var(--bg-panel-2) !important;
 }
 
+:root[data-theme='dark'] .guidance,
+:root[data-theme='dark'] .mobile-trigger {
+  border-color: var(--line) !important;
+  background: var(--bg-panel) !important;
+}
+
 :root[data-theme='dark'] .account-avatar,
 :root[data-theme='dark'] .brand-symbol,
+:root[data-theme='dark'] .brand-index,
 :root[data-theme='dark'] .policy-code,
 :root[data-theme='dark'] .guidance-mark,
-:root[data-theme='dark'] .warning-mark {
-  border-color: var(--blue) !important;
+:root[data-theme='dark'] .token-symbol span,
+:root[data-theme='dark'] .shield-core,
+:root[data-theme='dark'] .operator-avatar {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--line)) !important;
   color: var(--blue) !important;
-  background: var(--blue-deep) !important;
+  background: color-mix(in srgb, var(--blue-deep) 65%, var(--bg-panel)) !important;
+}
+
+:root[data-theme='dark'] .orbit,
+:root[data-theme='dark'] .orbit-b,
+:root[data-theme='dark'] .radar {
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--line)) !important;
+}
+
+:root[data-theme='dark'] .radar-ring,
+:root[data-theme='dark'] .radar-cross {
+  border-color: color-mix(in srgb, var(--blue) 22%, transparent) !important;
+}
+
+:root[data-theme='dark'] .metric:hover,
+:root[data-theme='dark'] .approval-card,
+:root[data-theme='dark'] .approval-card:hover {
+  border-color: var(--line-strong) !important;
+}
+
+:root[data-theme='dark'] .metric > i {
+  background: var(--text-dim);
+}
+
+:root[data-theme='dark'] .breadcrumb i {
+  color: var(--line-strong);
 }
 
 /* 深色主题的主按钮原来用浅蓝填充配白字，面积一大就既刺眼又难读，改用中蓝填充。 */
@@ -690,28 +728,149 @@ a {
   background: var(--bg-panel) !important;
 }
 
+/* 琥珀告警类表面：柔和边框与深色底色，正文使用高可读浅色文字。 */
+:root[data-theme='dark'] .token-warning,
 :root[data-theme='dark'] .approval-alert,
 :root[data-theme='dark'] .approval-nav-link,
-:root[data-theme='dark'] .token-warning,
-:root[data-theme='dark'] .source-alert,
 :root[data-theme='dark'] .approval-signal,
-:root[data-theme='dark'] .query-error,
-:root[data-theme='dark'] .lookup-error,
-:root[data-theme='dark'] .risk-confirm,
 :root[data-theme='dark'] .created-alert,
-:root[data-theme='dark'] .scope-preservation,
-:root[data-theme='dark'] .result-unavailable {
-  border-color: var(--amber) !important;
+:root[data-theme='dark'] .result-unavailable,
+:root[data-theme='dark'] .result-not-retained,
+:root[data-theme='dark'] .risk-reasons > div,
+:root[data-theme='dark'] .server-message,
+:root[data-theme='dark'] .hint-list span,
+:root[data-theme='dark'] .runtime-disclaimer,
+:root[data-theme='dark'] .pending-counter,
+:root[data-theme='dark'] .preview-invalid,
+:root[data-theme='dark'] .risk-confirm.checked {
+  border-color: color-mix(in srgb, var(--amber) 42%, var(--line)) !important;
   color: var(--text-soft) !important;
-  background: color-mix(in srgb, var(--amber-deep) 55%, var(--bg-panel)) !important;
+  background: color-mix(in srgb, var(--amber-deep) 34%, var(--bg-panel)) !important;
+}
+
+:root[data-theme='dark'] .token-warning .warning-mark,
+:root[data-theme='dark'] .signal-mark {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--line)) !important;
+  color: var(--amber) !important;
+  background: color-mix(in srgb, var(--amber) 14%, var(--bg-panel)) !important;
 }
 
 :root[data-theme='dark'] .approval-alert,
 :root[data-theme='dark'] .approval-nav-link,
 :root[data-theme='dark'] .approval-alert small,
 :root[data-theme='dark'] .token-warning strong,
-:root[data-theme='dark'] .result-unavailable span {
+:root[data-theme='dark'] .approval-signal h3,
+:root[data-theme='dark'] .result-unavailable span,
+:root[data-theme='dark'] .result-unavailable h3,
+:root[data-theme='dark'] .result-not-retained span,
+:root[data-theme='dark'] .result-not-retained h3,
+:root[data-theme='dark'] .pending-counter,
+:root[data-theme='dark'] .preview-invalid,
+:root[data-theme='dark'] .field-alert {
   color: var(--amber) !important;
+}
+
+:root[data-theme='dark'] .token-warning p,
+:root[data-theme='dark'] .approval-signal p:not(.eyebrow),
+:root[data-theme='dark'] .created-alert p,
+:root[data-theme='dark'] .result-unavailable p,
+:root[data-theme='dark'] .result-not-retained p,
+:root[data-theme='dark'] .risk-reasons p,
+:root[data-theme='dark'] .server-message p {
+  color: var(--text-soft) !important;
+}
+
+:root[data-theme='dark'] .token-warning > span {
+  color: var(--text-dim) !important;
+}
+
+:root[data-theme='dark'] .risk-reasons p {
+  border-left-color: color-mix(in srgb, var(--amber) 35%, var(--line)) !important;
+}
+
+/* 红色错误与风险类表面：保留红色语义，避免被统一覆盖成黄色。 */
+:root[data-theme='dark'] .source-alert,
+:root[data-theme='dark'] .query-error,
+:root[data-theme='dark'] .lookup-error,
+:root[data-theme='dark'] .queue-error,
+:root[data-theme='dark'] .payload-missing,
+:root[data-theme='dark'] .risk-message.blocked,
+:root[data-theme='dark'] .preview-error,
+:root[data-theme='dark'] .risk-confirm {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--line)) !important;
+  color: var(--text-soft) !important;
+  background: color-mix(in srgb, var(--red-deep) 34%, var(--bg-panel)) !important;
+}
+
+:root[data-theme='dark'] .source-alert > span,
+:root[data-theme='dark'] .query-error > span,
+:root[data-theme='dark'] .query-error h3,
+:root[data-theme='dark'] .lookup-error span,
+:root[data-theme='dark'] .queue-error span,
+:root[data-theme='dark'] .payload-missing strong,
+:root[data-theme='dark'] .risk-message.blocked strong {
+  color: var(--red) !important;
+}
+
+:root[data-theme='dark'] .source-alert p,
+:root[data-theme='dark'] .query-error p,
+:root[data-theme='dark'] .lookup-error p,
+:root[data-theme='dark'] .queue-error p {
+  color: var(--text-soft) !important;
+}
+
+/* 绿色正常与只读保障提示表面。 */
+:root[data-theme='dark'] .scope-preservation,
+:root[data-theme='dark'] .dialog-note,
+:root[data-theme='dark'] .edit-risk,
+:root[data-theme='dark'] .risk-message:not(.blocked) {
+  border-color: color-mix(in srgb, var(--green) 42%, var(--line)) !important;
+  color: var(--text-soft) !important;
+  background: color-mix(in srgb, var(--green-deep) 36%, var(--bg-panel)) !important;
+}
+
+:root[data-theme='dark'] .dialog-note > span,
+:root[data-theme='dark'] .risk-message:not(.blocked) strong {
+  color: var(--green) !important;
+}
+
+/* 数据源编辑弹窗脱敏说明条：去除亮灰白底和低对比暗绿字。 */
+:root[data-theme='dark'] .redaction-note {
+  border-color: var(--line-strong) !important;
+  color: var(--text-soft) !important;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(148, 163, 184, .06) 0,
+      rgba(148, 163, 184, .06) 6px,
+      transparent 6px,
+      transparent 12px
+    ),
+    var(--bg-panel-2) !important;
+}
+
+:root[data-theme='dark'] .redaction-note > span {
+  border-color: var(--line-strong) !important;
+  color: var(--text-soft) !important;
+}
+
+:root[data-theme='dark'] .replace-control strong,
+:root[data-theme='dark'] .queue-list strong,
+:root[data-theme='dark'] .sql-review pre,
+:root[data-theme='dark'] .bound-parameters code {
+  color: var(--text) !important;
+}
+
+:root[data-theme='dark'] .replace-control small,
+:root[data-theme='dark'] .payload-review > header strong,
+:root[data-theme='dark'] .bound-parameters span,
+:root[data-theme='dark'] .fingerprint,
+:root[data-theme='dark'] .fingerprint span,
+:root[data-theme='dark'] .server-object-groups em,
+:root[data-theme='dark'] .object-list em,
+:root[data-theme='dark'] .result-scroll .row-number,
+:root[data-theme='dark'] .result-scroll .null-cell {
+  color: var(--text-dim) !important;
 }
 
 :root[data-theme='dark'] .service-pill {
@@ -788,8 +947,6 @@ a {
 :root[data-theme='dark'] .result-retention-note,
 :root[data-theme='dark'] .raw-token code,
 :root[data-theme='dark'] .local-clear,
-:root[data-theme='dark'] .preview-invalid,
-:root[data-theme='dark'] .preview-error,
 :root[data-theme='dark'] .server-object-groups span,
 :root[data-theme='dark'] .object-list span,
 :root[data-theme='dark'] .result-empty {

@@ -580,6 +580,7 @@ onMounted(load)
   align-items: center;
   justify-content: space-between;
   gap: 18px;
+  margin-bottom: 10px;
 }
 
 .token-main h2 {
@@ -589,10 +590,11 @@ onMounted(load)
 }
 
 .token-main > p {
-  margin: 8px 0 18px;
+  margin: 6px 0 0;
   overflow: hidden;
   color: var(--text-dim);
   font-size: 13px;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -601,12 +603,12 @@ onMounted(load)
   display: grid;
   grid-template-columns: 1fr 1fr 1fr 1.2fr;
   gap: 18px;
-  margin: 0;
+  margin: 16px 0 0;
 }
 
 .token-main dt {
   margin-bottom: 5px;
-  color: #5e6e67;
+  color: var(--text-dim);
   font:  14px/1 var(--font-mono);
 }
 
