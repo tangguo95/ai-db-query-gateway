@@ -30,6 +30,17 @@ const selectedIds = ref<string[]>([])
 const batchTesting = ref(false)
 const deletingId = ref<string | null>(null)
 
+type StatusFilter = 'ALL' | 'DISABLED' | 'ENABLED'
+const filters = reactive<{
+  status: StatusFilter
+  databaseType: '' | DatabaseType
+  keyword: string
+}>({
+  status: 'ALL',
+  databaseType: '',
+  keyword: ''
+})
+
 const defaultForm = (): CreateDataSourceRequest => ({
   name: '',
   databaseType: 'MYSQL',
@@ -76,11 +87,56 @@ const editForm = reactive<EditForm>(defaultEditForm())
 const statusCounts = computed(() => ({
   strict: dataSources.value.filter((source) => source.readOnlyStatus === 'STRICT').length,
   compatibility: dataSources.value.filter((source) => source.readOnlyStatus === 'COMPATIBILITY').length,
-  blocked: dataSources.value.filter((source) => source.readOnlyStatus === 'BLOCKED').length
+  blocked: dataSources.value.filter((source) => source.readOnlyStatus === 'BLOCKED').length,
+  enabled: dataSources.value.filter((source) => source.enabled).length,
+  disabled: dataSources.value.filter((source) => !source.enabled).length
 }))
 
+const hasActiveFilters = computed(() =>
+  filters.status !== 'ALL'
+  || filters.databaseType !== ''
+  || filters.keyword.trim() !== ''
+)
+
+const filteredDataSources = computed(() => {
+  const keyword = filters.keyword.trim().toLowerCase()
+  return dataSources.value.filter((source) => {
+    if (filters.status === 'ENABLED' && !source.enabled) return false
+    if (filters.status === 'DISABLED' && source.enabled) return false
+    if (filters.databaseType && source.databaseType !== filters.databaseType) return false
+    if (keyword) {
+      const haystack = [
+        source.name,
+        databaseLabel(source.databaseType),
+        source.detectedVersion ?? '',
+        source.riskMessage ?? ''
+      ].join(' ').toLowerCase()
+      if (!haystack.includes(keyword)) return false
+    }
+    return true
+  })
+})
+
 const selectedCount = computed(() => selectedIds.value.length)
-const allSelected = computed(() => dataSources.value.length > 0 && selectedCount.value === dataSources.value.length)
+const allSelected = computed(() =>
+  filteredDataSources.value.length > 0
+  && selectedCount.value === filteredDataSources.value.length
+)
+
+// 勾选集合始终与当前筛选可见列表保持一致，避免批量复检误触发隐藏的已启用数据源。
+watch(filteredDataSources, (visible) => {
+  const visibleIds = new Set(visible.map((source) => source.id))
+  const next = selectedIds.value.filter((id) => visibleIds.has(id))
+  if (next.length !== selectedIds.value.length) {
+    selectedIds.value = next
+  }
+})
+
+function resetFilters() {
+  filters.status = 'ALL'
+  filters.databaseType = ''
+  filters.keyword = ''
+}
 
 function isTesting(id: string): boolean {
   return testingIds.value.has(id)
@@ -246,11 +302,11 @@ function toggleSelection(id: string, event: Event) {
 
 function toggleAllSelection(event: Event) {
   const checked = (event.target as HTMLInputElement).checked
-  selectedIds.value = checked ? dataSources.value.map((source) => source.id) : []
+  selectedIds.value = checked ? filteredDataSources.value.map((source) => source.id) : []
 }
 
 async function testSelected() {
-  const sources = dataSources.value.filter((source) => selectedIds.value.includes(source.id) && !isTesting(source.id))
+  const sources = filteredDataSources.value.filter((source) => selectedIds.value.includes(source.id) && !isTesting(source.id))
   if (!sources.length) {
     ElMessage.warning('请先选择需要复检的数据源')
     return
@@ -442,17 +498,83 @@ onMounted(load)
           <el-button type="primary" class="empty-action" @click="openCreate">添加第一个数据源</el-button>
         </template>
 
+        <div class="source-filters" role="search" aria-label="筛选数据源">
+          <div class="status-filter-group" role="group" aria-label="按运行状态筛选">
+            <button
+              type="button"
+              class="filter-pill"
+              :class="{ active: filters.status === 'ALL' }"
+              :aria-pressed="filters.status === 'ALL'"
+              @click="filters.status = 'ALL'"
+            >
+              <span>全部</span>
+              <strong>{{ dataSources.length }}</strong>
+            </button>
+            <button
+              type="button"
+              class="filter-pill is-disabled-state"
+              :class="{ active: filters.status === 'DISABLED', alert: statusCounts.disabled > 0 }"
+              :aria-pressed="filters.status === 'DISABLED'"
+              @click="filters.status = 'DISABLED'"
+            >
+              <span>已隔离</span>
+              <strong>{{ statusCounts.disabled }}</strong>
+            </button>
+            <button
+              type="button"
+              class="filter-pill is-enabled-state"
+              :class="{ active: filters.status === 'ENABLED' }"
+              :aria-pressed="filters.status === 'ENABLED'"
+              @click="filters.status = 'ENABLED'"
+            >
+              <span>已启用</span>
+              <strong>{{ statusCounts.enabled }}</strong>
+            </button>
+          </div>
+          <div class="filter-controls">
+            <el-select
+              v-model="filters.databaseType"
+              class="filter-type-select"
+              clearable
+              placeholder="全部数据库类型"
+              aria-label="按数据库类型筛选"
+            >
+              <el-option label="MySQL" value="MYSQL" />
+              <el-option label="DRDS · MySQL 兼容" value="DRDS_MYSQL" />
+              <el-option label="OceanBase · MySQL" value="OCEANBASE_MYSQL" />
+              <el-option label="OceanBase · Oracle" value="OCEANBASE_ORACLE" />
+            </el-select>
+            <el-input
+              v-model="filters.keyword"
+              class="filter-keyword-input"
+              clearable
+              placeholder="搜索名称、版本或状态说明"
+              aria-label="搜索数据源"
+            />
+            <el-button
+              v-if="hasActiveFilters"
+              plain
+              @click="resetFilters"
+            >
+              重置筛选
+            </el-button>
+          </div>
+        </div>
+
         <div class="source-toolbar">
-          <label class="select-all-control">
+          <label class="select-all-control" :class="{ disabled: filteredDataSources.length === 0 || batchTesting }">
             <input
               type="checkbox"
               :checked="allSelected"
               :indeterminate="selectedCount > 0 && !allSelected"
+              :disabled="filteredDataSources.length === 0 || batchTesting"
               @change="toggleAllSelection"
             />
-            <span>全选</span>
+            <span>{{ hasActiveFilters ? '全选当前' : '全选' }}</span>
           </label>
-          <span class="selection-count">已选择 {{ selectedCount }} 个</span>
+          <span class="selection-count">
+            已选择 {{ selectedCount }} / {{ filteredDataSources.length }} 个
+          </span>
           <el-button
             type="primary"
             plain
@@ -462,11 +584,17 @@ onMounted(load)
           >
             批量连接复检
           </el-button>
-          <span class="toolbar-note">可以同时复检多个数据源</span>
+          <span class="toolbar-note">
+            {{
+              hasActiveFilters
+                ? `当前显示 ${filteredDataSources.length} / ${dataSources.length} 个，全选与复检仅作用于筛选结果`
+                : '可以同时复检多个数据源'
+            }}
+          </span>
         </div>
 
-        <div class="source-list">
-          <article v-for="(source, index) in dataSources" :key="source.id" class="source-card">
+        <div v-if="filteredDataSources.length" class="source-list">
+          <article v-for="(source, index) in filteredDataSources" :key="source.id" class="source-card">
             <div class="source-index">
               <span>{{ String(index + 1).padStart(2, '0') }}</span>
               <input
@@ -539,6 +667,12 @@ onMounted(load)
               </div>
             </div>
           </article>
+        </div>
+
+        <div v-else class="filter-empty">
+          <p class="filter-empty-title">没有符合筛选条件的数据源</p>
+          <p class="filter-empty-text">当前已接入 {{ dataSources.length }} 个数据源，可以调整筛选条件或重置查看全部。</p>
+          <el-button plain @click="resetFilters">重置筛选</el-button>
         </div>
       </LoadState>
     </section>
@@ -750,6 +884,91 @@ onMounted(load)
   overflow: hidden;
 }
 
+.source-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-panel);
+}
+
+.status-filter-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-panel-2);
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+
+.filter-pill:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.filter-pill strong {
+  font: 600 12px/1 var(--font-mono);
+  color: var(--text-dim);
+}
+
+.filter-pill.is-disabled-state.alert strong {
+  color: var(--red);
+}
+
+.filter-pill.active {
+  border-color: var(--blue);
+  background: var(--blue-deep);
+  color: var(--blue);
+}
+
+.filter-pill.active strong {
+  color: currentColor;
+}
+
+.filter-pill.is-disabled-state.active {
+  border-color: var(--red);
+  background: var(--red-deep);
+  color: var(--red);
+}
+
+.filter-pill.is-enabled-state.active {
+  border-color: var(--green);
+  background: var(--green-deep);
+  color: var(--green);
+}
+
+.filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.filter-type-select {
+  width: 196px;
+}
+
+.filter-keyword-input {
+  width: 240px;
+}
+
 .source-toolbar {
   display: flex;
   min-height: 58px;
@@ -769,6 +988,39 @@ onMounted(load)
   font-weight: 600;
   cursor: pointer;
   user-select: none;
+}
+
+.select-all-control.disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
+.select-all-control.disabled input {
+  cursor: not-allowed;
+}
+
+.filter-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 180px;
+  padding: 28px 20px;
+  text-align: center;
+}
+
+.filter-empty-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.filter-empty-text {
+  margin: 0 0 8px;
+  color: var(--text-dim);
+  font-size: 13px;
 }
 
 .selection-count,
@@ -1128,6 +1380,16 @@ dd {
 
   .form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .source-filters,
+  .filter-controls {
+    width: 100%;
+  }
+
+  .filter-type-select,
+  .filter-keyword-input {
+    width: 100%;
   }
 
   .source-toolbar {
