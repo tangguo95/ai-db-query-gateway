@@ -14,13 +14,13 @@ defineProps<{
     <section class="auth-context">
       <div class="auth-brand">
         <span class="brand-index">本地安全访问</span>
-        <h1>生产数据库<br />只读查询网关</h1>
-        <p>AI 数据库只读查询控制台</p>
+        <h1>AI 基础设施<br />访问网关</h1>
+        <p>数据库 · 服务器 · Kubernetes 统一管控台</p>
       </div>
 
       <div class="security-notes">
-        <div><strong>01</strong><span>数据库凭据由服务端 SecretStore 隔离，不写入应用数据库。</span></div>
-        <div><strong>02</strong><span>所有查询先过 AST 白名单，并在只读事务中执行。</span></div>
+        <div><strong>01</strong><span>数据库、服务器与集群凭据由服务端 SecretStore 隔离，不写入应用数据库。</span></div>
+        <div><strong>02</strong><span>数据库查询走 AST 只读策略，服务器与集群访问按令牌最小作用域受控执行。</span></div>
         <div><strong>03</strong><span>审计记录链式校验，查询结果不落盘。</span></div>
       </div>
     </section>

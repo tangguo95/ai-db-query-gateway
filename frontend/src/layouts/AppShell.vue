@@ -219,10 +219,10 @@ watch(() => route.path, (path) => {
 
     <aside class="sidebar" :class="{ open: mobileOpen }">
       <div class="brand">
-        <div class="brand-symbol" aria-hidden="true"><NavIcon name="database" /></div>
+        <div class="brand-symbol" aria-hidden="true"><NavIcon name="shield" /></div>
         <div>
-          <strong>查询网关</strong>
-          <small>只读数据控制台</small>
+          <strong>AI 访问网关</strong>
+          <small>统一管控台</small>
         </div>
       </div>
 

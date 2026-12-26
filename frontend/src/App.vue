@@ -30,7 +30,7 @@ onBeforeUnmount(() => window.removeEventListener('gateway:unauthorized', handleU
     <div v-if="!auth.ready" class="boot-screen" aria-live="polite">
       <div class="boot-mark">
         <span class="boot-pulse" />
-        <span>查询网关</span>
+        <span>AI 访问网关</span>
       </div>
       <div class="boot-track"><span /></div>
       <p>正在校验本地安全边界</p>
