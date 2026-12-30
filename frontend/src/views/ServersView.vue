@@ -246,7 +246,7 @@ onMounted(load)
         <BatchConnectionToolbar :count="selectedIds.size" :all-selected="allSelected" :running="batchTesting"
           :summary="batchSummary" :disabled="Boolean(workingId) || executing" @toggle-all="toggleAll" @test="testSelected" />
         <div class="server-list">
-          <article v-for="server in servers" :key="server.id" class="server-row">
+          <article v-for="server in servers" :key="server.id" class="server-row" :class="{ 'full-access': server.fullAccess }">
             <div class="server-target">
               <input type="checkbox" :checked="selectedIds.has(server.id)" :disabled="batchTesting"
                 :aria-label="`选择服务器 ${server.name}`" @change="toggle(server.id, $event)" />
@@ -264,7 +264,10 @@ onMounted(load)
               </div>
             </div>
             <div class="access-control">
-              <span>{{ server.fullAccess ? '完整权限' : '查询模式' }}</span>
+              <span v-if="server.fullAccess" class="access-warning">
+                <span class="status-dot" aria-hidden="true" />高危 · 完整权限
+              </span>
+              <span v-else>查询模式</span>
               <el-switch :model-value="server.fullAccess" :disabled="batchTesting || workingId === server.id" :aria-label="`${server.name}完整权限`" @change="toggleAccess(server)" />
             </div>
             <div class="server-actions">
@@ -290,7 +293,8 @@ onMounted(load)
         </div>
         <el-input v-model="execution.command" type="textarea" :rows="4" maxlength="16384" placeholder="输入 Linux 命令" aria-label="Linux 命令" :disabled="executing" class="command-input" />
         <div class="command-footer">
-          <span>{{ selected?.fullAccess ? '完整权限：允许任意命令' : '查询模式：允许常见查询命令及管道' }}</span>
+          <span v-if="selected?.fullAccess" class="access-warning">高危 · 完整权限：允许任意命令</span>
+          <span v-else>查询模式：允许常见查询命令及管道</span>
           <label>等待上限 <el-input-number v-model="execution.timeoutSeconds" :min="1" :max="30" size="small" :disabled="executing" /> 秒</label>
           <el-button type="primary" :loading="executing" :disabled="batchTesting" @click="execute">执行命令</el-button>
         </div>
@@ -354,14 +358,26 @@ onMounted(load)
 <style scoped>
 .server-panel { margin-bottom: 24px; }
 .server-row { display: flex; align-items: center; gap: 24px; padding: 22px; border-bottom: 1px solid var(--line); }
-.server-row:last-child { border-bottom: 0; }
+.server-row:last-child { border-bottom: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.server-row.full-access {
+  background: color-mix(in srgb, var(--red-deep) 42%, var(--bg-panel));
+  box-shadow: inset 4px 0 var(--red);
+}
 .server-target { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
-.server-info { flex: 1; min-width: 0; }
+.server-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .server-info h2 { display: flex; align-items: center; gap: 12px; font-size: 16px; margin: 0 0 8px; }
 .server-info code { color: var(--text-dim); font-size: 11px; }
 .connection-message { color: var(--text-soft); font-size: 12px; overflow-wrap: anywhere; margin-bottom: 0; }
 .server-notes { color: var(--text-soft); font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-bottom: 0; }
 .access-control { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 13px; }
+.access-control .el-switch { --el-switch-on-color: var(--red); }
+.access-warning { display: inline-flex; align-items: center; color: var(--red); font-weight: 650; }
+@media (prefers-reduced-motion: no-preference) {
+  .access-warning .status-dot { animation: access-pulse 2s ease-in-out infinite; }
+}
+@keyframes access-pulse {
+  50% { opacity: .65; box-shadow: 0 0 0 5px color-mix(in srgb, var(--red) 22%, transparent); }
+}
 .server-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .server-actions .el-button { margin-left: 0; }
 .command-body { padding: 22px; }
@@ -377,6 +393,6 @@ pre { background: var(--bg-deep); padding: 16px; border-radius: 6px; white-space
 .endpoint-form { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 12px; }
 .endpoint-form h3 { font-size: 14px; margin-bottom: 16px; }
 .endpoint-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
-@media (max-width: 1000px) { .server-row { flex-wrap: wrap; } .server-target { flex-basis: 100%; } }
+@media (max-width: 1260px) { .server-row { flex-wrap: wrap; } .server-target { flex-basis: 100%; } }
 @media (max-width: 640px) { .command-fields, .endpoint-grid { grid-template-columns: 1fr; } }
 </style>
