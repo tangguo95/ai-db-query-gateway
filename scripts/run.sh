@@ -26,6 +26,9 @@ HELPER_PATH="${HELPER_DIR}/$(basename -- "${HELPER_CONFIGURED}")"
 exec java \
     -Dfile.encoding=UTF-8 \
     -Duser.timezone=Asia/Shanghai \
+    -Xms128m \
+    -Xmx1024m \
+    -XX:G1PeriodicGCInterval=300000 \
     -jar "${SERVER_JAR}" \
     "--gateway.secrets.helper-path=${HELPER_PATH}" \
     "$@"

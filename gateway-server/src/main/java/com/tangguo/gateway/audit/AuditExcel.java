@@ -1,8 +1,11 @@
 package com.tangguo.gateway.audit;
 
 import com.tangguo.gateway.api.ApiDtos.AuditView;
+import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -117,7 +120,10 @@ public final class AuditExcel {
                     <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
                     <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
                     </Relationships>""");
-            var sheet = new StringBuilder("""
+            // 逐行压缩工作表，避免大批量导出时同时保留整张表的字符串和 UTF-8 字节数组。
+            zip.putNextEntry(new ZipEntry("xl/worksheets/sheet1.xml"));
+            var sheet = new BufferedWriter(new OutputStreamWriter(zip, StandardCharsets.UTF_8));
+            sheet.write("""
                     <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
                     <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
                     <cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="17" width="26" customWidth="1"/></cols><sheetData>
@@ -134,17 +140,18 @@ public final class AuditExcel {
                         item.purpose(), item.queryId(), item.sqlFingerprint(), item.durationMs(),
                         item.rowCount(), item.byteCount(), item.errorCode(), item.chainValid() ? "通过" : "失败");
             }
-            sheet.append("</sheetData><autoFilter ref=\"A1:Q").append(items.size() + 1).append("\"/></worksheet>");
-            entry(zip, "xl/worksheets/sheet1.xml", sheet.toString());
+            sheet.write("</sheetData><autoFilter ref=\"A1:Q" + (items.size() + 1) + "\"/></worksheet>");
+            sheet.flush();
+            zip.closeEntry();
         }
         return output.toByteArray();
     }
 
-    private static void row(StringBuilder sheet, Object... values) {
+    private static void row(Writer sheet, Object... values) throws IOException {
         sheet.append("<row>");
         for (Object value : values) {
             if (value instanceof Number) {
-                sheet.append("<c><v>").append(value).append("</v></c>");
+                sheet.append("<c><v>").append(value.toString()).append("</v></c>");
             } else {
                 // inlineStr 避免用途或数据库对象名被 Excel 解释为公式。
                 sheet.append("<c t=\"inlineStr\"><is><t xml:space=\"preserve\">")

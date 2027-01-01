@@ -18,13 +18,10 @@ const queryDetails = ref<Record<string, QueryResponse | null>>({})
 const queryDetailErrors = ref<Record<string, string>>({})
 const queryDetailLoading = ref<string | null>(null)
 const exporting = ref(false)
-function recentMonth(): [Date, Date] {
+function auditDateRange(): [Date, Date] {
   const end = new Date()
   const start = new Date(end)
-  start.setDate(1)
-  start.setMonth(start.getMonth() - 1)
-  const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate()
-  start.setDate(Math.min(end.getDate(), lastDay))
+  start.setDate(start.getDate() - 1)
   start.setHours(0, 0, 0, 0)
   return [start, end]
 }
@@ -32,7 +29,7 @@ const filters = reactive({
   eventType: 'APPROVAL',
   status: '',
   queryId: '',
-  dateRange: recentMonth()
+  dateRange: auditDateRange()
 })
 
 const eventLabels: Record<string, string> = {
@@ -225,7 +222,7 @@ function resetFilters() {
   filters.eventType = 'APPROVAL'
   filters.status = ''
   filters.queryId = ''
-  filters.dateRange = recentMonth()
+  filters.dateRange = auditDateRange()
   page.value = 1
   expandedId.value = null
   void load()
@@ -325,9 +322,9 @@ onMounted(load)
       <div>
         <p class="eyebrow">查询审计 / 审批记录</p>
         <h1 class="page-title">查询审计记录</h1>
-        <p class="page-subtitle">默认显示最近一个月的审批记录，可按时间筛选并导出 Excel 分析。展开记录可查看查询申请和近期缓存结果。</p>
+        <p class="page-subtitle">每天凌晨 0 点清理超过 24 小时的审计记录。若网关未运行，下次启动时补清。默认显示审批记录，可筛选并导出 Excel。</p>
       </div>
-      <div class="retention-label"><span>∞</span> 审计链持续校验</div>
+      <div class="retention-label"><span>24h</span> 审计保留期</div>
     </header>
 
     <section class="panel filter-panel">

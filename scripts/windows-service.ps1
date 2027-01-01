@@ -143,7 +143,15 @@ function Start-Gateway {
         throw "Port $port is already in use by PID $($listener.OwningProcess). Stop that process or set GATEWAY_PORT."
     }
     $java = Resolve-Java21
-    $arguments = @('-Dfile.encoding=UTF-8', '-Duser.timezone=Asia/Shanghai', '-jar', ('"' + $serverJar + '"'))
+    $arguments = @(
+        '-Dfile.encoding=UTF-8',
+        '-Duser.timezone=Asia/Shanghai',
+        '-Xms128m',
+        '-Xmx1024m',
+        '-XX:G1PeriodicGCInterval=300000',
+        '-jar',
+        ('"' + $serverJar + '"')
+    )
     $process = Start-Process -FilePath $java -ArgumentList $arguments -WorkingDirectory $projectDirectory `
         -RedirectStandardOutput $paths.LogFile -RedirectStandardError $paths.ErrorLogFile `
         -WindowStyle Hidden -PassThru

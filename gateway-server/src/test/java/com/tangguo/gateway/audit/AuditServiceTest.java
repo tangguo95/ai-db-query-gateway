@@ -6,16 +6,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.tangguo.gateway.api.GatewayException;
 import com.tangguo.gateway.model.ActorType;
 import com.tangguo.gateway.secret.InMemorySecretStore;
+import com.tangguo.gateway.security.SettingService;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import tools.jackson.databind.ObjectMapper;
 
 class AuditServiceTest {
+    private static final Instant MIDNIGHT = LocalDate.of(2027, 1, 1).atStartOfDay(ZoneId.systemDefault()).toInstant();
+    private static final Instant CUTOFF = MIDNIGHT.minus(Duration.ofDays(1));
     private JdbcTemplate jdbcTemplate;
+    private AuditCryptoService crypto;
     private AuditService auditService;
 
     @BeforeEach
@@ -33,10 +44,100 @@ class AuditServiceTest {
                 jdbcTemplate.execute(statement);
             }
         }
-        AuditCryptoService crypto = new AuditCryptoService(new InMemorySecretStore());
+        crypto = new AuditCryptoService(new InMemorySecretStore());
         crypto.initializeKeys();
-        auditService = new AuditService(jdbcTemplate, new ObjectMapper(), crypto);
-        auditService.verifyAtStartup();
+        auditService = newService();
+        at(CUTOFF.minusSeconds(60), auditService::verifyAndCleanUp);
+    }
+
+    private AuditService newService() {
+        return new AuditService(jdbcTemplate, new ObjectMapper(), crypto,
+                new SettingService(jdbcTemplate), new DataSourceTransactionManager(jdbcTemplate.getDataSource()));
+    }
+
+    private void at(Instant time, Runnable action) {
+        try (var clock = Mockito.mockStatic(Instant.class, Mockito.CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(time);
+            action.run();
+        }
+    }
+
+    private void recordEvent() {
+        auditService.record(new AuditCommand("admin", ActorType.ADMIN, "QUERY_APPROVED", null, null,
+                "核对订单", null, Map.of(), "APPROVED", 12L, 3, 40L, null));
+    }
+
+    @Test
+    void midnightKeepsBoundaryAndRebuildsAcrossBatchesWithoutChangingEvents() {
+        at(CUTOFF.minusNanos(1), this::recordEvent);
+        at(CUTOFF, this::recordEvent);
+        at(CUTOFF.plusNanos(1), () -> {
+            for (int i = 0; i < 500; i++) {
+                recordEvent();
+            }
+        });
+        String retained = jdbcTemplate.queryForObject(
+                "SELECT encrypted_payload FROM audit_event WHERE sequence_no = 2", String.class);
+
+        at(MIDNIGHT, auditService::verifyAndCleanUp);
+
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_event", Integer.class)).isEqualTo(501);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT encrypted_payload FROM audit_event WHERE sequence_no = 2", String.class)).isEqualTo(retained);
+        assertThat(auditService.verifyChain()).isTrue();
+        at(MIDNIGHT.plusSeconds(1), this::recordEvent);
+        assertThat(auditService.verifyChain()).isTrue();
+    }
+
+    @Test
+    void missedMidnightIsCaughtUpOnceOnRestartAndNextMidnightRunsAgain() {
+        at(CUTOFF, this::recordEvent);
+        at(CUTOFF.plusSeconds(1), this::recordEvent);
+        auditService = newService();
+        at(MIDNIGHT.plusNanos(1), auditService::verifyAndCleanUp);
+        assertThat(jdbcTemplate.queryForList("SELECT sequence_no FROM audit_event", Long.class)).containsExactly(2L);
+
+        auditService = newService();
+        at(MIDNIGHT.plusSeconds(3600), auditService::verifyAndCleanUp);
+        assertThat(jdbcTemplate.queryForList("SELECT sequence_no FROM audit_event", Long.class)).containsExactly(2L);
+
+        at(MIDNIGHT.plus(Duration.ofDays(1)), auditService::verifyAndCleanUp);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_event", Integer.class)).isZero();
+        recordEvent();
+        assertThat(auditService.verifyChain()).isTrue();
+    }
+
+    @Test
+    void refusesToPurgeTamperedHistoryAndStillVerifiesAfterSameDayRestart() {
+        at(CUTOFF.minusSeconds(1), this::recordEvent);
+        jdbcTemplate.update("UPDATE audit_event SET status = 'TAMPERED'");
+
+        assertThatThrownBy(() -> at(CUTOFF.minusSeconds(1), newService()::verifyAndCleanUp))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> at(MIDNIGHT, auditService::verifyAndCleanUp))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(auditService.isChainValid()).isFalse();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_event", Integer.class)).isOne();
+    }
+
+    @Test
+    void cleanupRollsBackAndCanRetryAfterFailure() {
+        at(CUTOFF.minusSeconds(1), this::recordEvent);
+        at(CUTOFF, this::recordEvent);
+        jdbcTemplate.execute("""
+                CREATE TRIGGER fail_cleanup BEFORE UPDATE OF record_hmac ON audit_event
+                BEGIN SELECT RAISE(ABORT, '模拟审计链写入失败'); END
+                """);
+
+        assertThatThrownBy(() -> at(MIDNIGHT, auditService::verifyAndCleanUp))
+                .isInstanceOf(DataAccessException.class);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_event", Integer.class)).isEqualTo(2);
+        assertThat(auditService.verifyChain()).isTrue();
+
+        jdbcTemplate.execute("DROP TRIGGER fail_cleanup");
+        at(MIDNIGHT, newService()::verifyAndCleanUp);
+        assertThat(jdbcTemplate.queryForList("SELECT sequence_no FROM audit_event", Long.class)).containsExactly(2L);
+        assertThat(auditService.verifyChain()).isTrue();
     }
 
     @Test

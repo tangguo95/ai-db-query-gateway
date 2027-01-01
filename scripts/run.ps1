@@ -44,6 +44,9 @@ $java = Resolve-Java21
 $javaArguments = @(
     '-Dfile.encoding=UTF-8',
     '-Duser.timezone=Asia/Shanghai',
+    '-Xms128m',
+    '-Xmx1024m',
+    '-XX:G1PeriodicGCInterval=300000',
     '-jar',
     $serverJar
 )

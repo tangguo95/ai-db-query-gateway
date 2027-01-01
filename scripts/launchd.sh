@@ -101,6 +101,9 @@ write_plist() {
         "    <string>${java_xml}</string>" \
         '    <string>-Dfile.encoding=UTF-8</string>' \
         '    <string>-Duser.timezone=Asia/Shanghai</string>' \
+        '    <string>-Xms128m</string>' \
+        '    <string>-Xmx1024m</string>' \
+        '    <string>-XX:G1PeriodicGCInterval=300000</string>' \
         '    <string>-jar</string>' \
         "    <string>${jar_xml}</string>" \
         "    <string>--gateway.secrets.helper-path=${helper_xml}</string>" \

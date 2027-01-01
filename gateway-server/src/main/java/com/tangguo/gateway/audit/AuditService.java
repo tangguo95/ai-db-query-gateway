@@ -3,21 +3,29 @@ package com.tangguo.gateway.audit;
 import com.tangguo.gateway.api.ApiDtos.AuditPage;
 import com.tangguo.gateway.api.ApiDtos.AuditView;
 import com.tangguo.gateway.api.GatewayException;
+import com.tangguo.gateway.security.SettingService;
 import jakarta.annotation.PostConstruct;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class AuditService {
+    private static final String LAST_CLEANUP_DATE = "audit.last-cleanup-date";
+    private static final int BATCH_SIZE = 500;
     private static final String GENESIS_HMAC = "GENESIS";
     private static final String FIELD_SEPARATOR = "\u001f";
     private static final List<String> APPROVAL_EVENTS = List.of(
@@ -29,19 +37,21 @@ public class AuditService {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
     private final AuditCryptoService crypto;
+    private final SettingService settings;
+    private final TransactionTemplate transaction;
     private volatile boolean chainValid = true;
 
-    public AuditService(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper, AuditCryptoService crypto) {
+    public AuditService(
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            AuditCryptoService crypto,
+            SettingService settings,
+            PlatformTransactionManager transactionManager) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.crypto = crypto;
-    }
-
-    @PostConstruct
-    void verifyAtStartup() {
-        if (!verifyChain()) {
-            throw new IllegalStateException("审计链校验失败，服务拒绝启动");
-        }
+        this.settings = settings;
+        this.transaction = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -114,52 +124,107 @@ public class AuditService {
         }
     }
 
+    @PostConstruct
     @Scheduled(cron = "0 0 0 * * *")
-    public void scheduledVerification() {
-        chainValid = verifyChain();
+    public synchronized void verifyAndCleanUp() {
+        try {
+            transaction.executeWithoutResult(status -> {
+                // 过期记录也必须先校验，避免清理时掩盖被篡改的记录。
+                if (!verifyChain()) {
+                    throw new IllegalStateException("审计链校验失败，已中止清理");
+                }
+                Instant now = Instant.now();
+                String today = now.atZone(ZoneId.systemDefault()).toLocalDate().toString();
+                if (settings.get(LAST_CLEANUP_DATE).filter(today::equals).isPresent()) {
+                    return;
+                }
+                // Instant 统一写入 UTC，去掉末尾 Z 才能正确比较同一秒内不同精度的时间。
+                int deleted = jdbcTemplate.update(
+                        "DELETE FROM audit_event WHERE rtrim(occurred_at, 'Z') < rtrim(?, 'Z')",
+                        now.minus(Duration.ofDays(1)).toString());
+                if (deleted > 0) {
+                    rebuildChain();
+                }
+                settings.put(LAST_CLEANUP_DATE, today);
+            });
+        } catch (RuntimeException exception) {
+            chainValid = false;
+            throw exception;
+        }
     }
 
     public synchronized boolean verifyChain() {
         try {
-            List<Map<String, Object>> rows =
-                    jdbcTemplate.queryForList("SELECT * FROM audit_event ORDER BY sequence_no ASC");
-            String previous = GENESIS_HMAC;
-            for (Map<String, Object> row : rows) {
-                String storedPrevious = string(row.get("previous_hmac"));
-                if (!crypto.constantTimeEquals(previous, storedPrevious)) {
-                    chainValid = false;
-                    return false;
+            chainValid = jdbcTemplate.query("SELECT * FROM audit_event ORDER BY sequence_no", rows -> {
+                String previous = GENESIS_HMAC;
+                while (rows.next()) {
+                    String actual = rows.getString("record_hmac");
+                    if (!crypto.constantTimeEquals(previous, rows.getString("previous_hmac"))
+                            || !crypto.constantTimeEquals(recordHmac(rows, previous), actual)) {
+                        return false;
+                    }
+                    previous = actual;
                 }
-                String expected = crypto.hmac(material(
-                        string(row.get("event_id")),
-                        string(row.get("occurred_at")),
-                        string(row.get("actor")),
-                        string(row.get("actor_type")),
-                        string(row.get("event_type")),
-                        string(row.get("data_source_id")),
-                        string(row.get("query_id")),
-                        string(row.get("purpose")),
-                        string(row.get("sql_fingerprint")),
-                        string(row.get("encrypted_payload")),
-                        string(row.get("status")),
-                        number(row.get("duration_ms")),
-                        integer(row.get("row_count")),
-                        number(row.get("byte_count")),
-                        string(row.get("error_code")),
-                        storedPrevious));
-                String actual = string(row.get("record_hmac"));
-                if (!crypto.constantTimeEquals(expected, actual)) {
-                    chainValid = false;
-                    return false;
-                }
-                previous = actual;
-            }
-            chainValid = true;
-            return true;
+                return true;
+            });
         } catch (RuntimeException exception) {
             chainValid = false;
-            return false;
         }
+        return chainValid;
+    }
+
+    // 保留原序号、事件内容和密文，从 GENESIS 分批重连剩余记录。
+    private void rebuildChain() {
+        AuditLink last = new AuditLink(0, null, GENESIS_HMAC);
+        while (true) {
+            AuditLink start = last;
+            List<AuditLink> links = jdbcTemplate.query(
+                    "SELECT * FROM audit_event WHERE sequence_no > ? ORDER BY sequence_no LIMIT ?",
+                    rows -> {
+                        List<AuditLink> batch = new ArrayList<>();
+                        String previous = start.hmac();
+                        while (rows.next()) {
+                            String hmac = recordHmac(rows, previous);
+                            batch.add(new AuditLink(rows.getLong("sequence_no"), previous, hmac));
+                            previous = hmac;
+                        }
+                        return batch;
+                    },
+                    start.sequence(), BATCH_SIZE);
+            if (links.isEmpty()) {
+                return;
+            }
+            jdbcTemplate.batchUpdate(
+                    "UPDATE audit_event SET previous_hmac = ?, record_hmac = ? WHERE sequence_no = ?",
+                    links, BATCH_SIZE, (statement, link) -> {
+                        statement.setString(1, link.previous());
+                        statement.setString(2, link.hmac());
+                        statement.setLong(3, link.sequence());
+                    });
+            last = links.getLast();
+        }
+    }
+
+    private record AuditLink(long sequence, String previous, String hmac) {}
+
+    private String recordHmac(ResultSet row, String previous) throws SQLException {
+        return crypto.hmac(material(
+                row.getString("event_id"),
+                row.getString("occurred_at"),
+                row.getString("actor"),
+                row.getString("actor_type"),
+                row.getString("event_type"),
+                row.getString("data_source_id"),
+                row.getString("query_id"),
+                row.getString("purpose"),
+                row.getString("sql_fingerprint"),
+                row.getString("encrypted_payload"),
+                row.getString("status"),
+                nullableLong(row, "duration_ms"),
+                nullableInteger(row, "row_count"),
+                nullableLong(row, "byte_count"),
+                row.getString("error_code"),
+                previous));
     }
 
     public boolean isChainValid() {
@@ -341,20 +406,12 @@ public class AuditService {
         return value == null ? "" : value.toString();
     }
 
-    private Long number(Object value) {
-        return value instanceof Number number ? number.longValue() : null;
-    }
-
-    private Integer integer(Object value) {
-        return value instanceof Number number ? number.intValue() : null;
-    }
-
-    private Long nullableLong(java.sql.ResultSet resultSet, String column) throws java.sql.SQLException {
+    private Long nullableLong(ResultSet resultSet, String column) throws SQLException {
         long value = resultSet.getLong(column);
         return resultSet.wasNull() ? null : value;
     }
 
-    private Integer nullableInteger(java.sql.ResultSet resultSet, String column) throws java.sql.SQLException {
+    private Integer nullableInteger(ResultSet resultSet, String column) throws SQLException {
         int value = resultSet.getInt(column);
         return resultSet.wasNull() ? null : value;
     }
